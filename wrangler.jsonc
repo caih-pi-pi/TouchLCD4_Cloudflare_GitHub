@@ -1,5 +1,5 @@
 {
-  "name": "touchlcd4-web-flasher",
+  "name": "touchlcd4-cloudflare-github",
   "main": "cloud/worker.js",
   "compatibility_date": "2026-11-21",
   "keep_vars": true,

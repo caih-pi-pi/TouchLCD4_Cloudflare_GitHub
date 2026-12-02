@@ -4,6 +4,8 @@ const DEVICE_ID = /^[0-9a-f]{12}$/;
 const DEVICE_TOKEN = /^[0-9a-f]{64}$/;
 const JOB_ID = /^[0-9a-f]{32}$/;
 const CHECKSUM = /^[0-9a-f]{8}$/;
+const STATUS_MESSAGE = /^([0-9a-f]{32}) (playing|error)(?: ([a-z][a-z0-9]*(?:_[a-z0-9]+)*))?$/;
+const MAX_REASON_LENGTH = 40;
 const MAX_PACKET = 512;
 const MAX_FRAME = 4096;
 const MAX_PENDING_CONNECTIONS = 64;
@@ -105,15 +107,19 @@ function closeSocket(socket, code = 1000, reason = '') {
   if (socket.readyState === WebSocket.OPEN) socket.close(code, reason);
 }
 
-function publishCommand(socket, id, job) {
+function publishCommand(socket, id, command) {
   const topic = utf8.encode(`touchlcd4/${id}/command`);
-  const kind = job.kind === 'image' ? 'I' : 'V';
-  const message = utf8.encode(`PLAY ${job.jobId} ${job.size} ${job.crc32} ${kind}`);
+  const message = utf8.encode(command);
   const body = new Uint8Array(2 + topic.length + message.length);
   body[1] = topic.length;
   body.set(topic, 2);
   body.set(message, 2 + topic.length);
   sendPacket(socket, 0x30, body);
+}
+
+function publishJob(socket, id, job) {
+  const kind = job.kind === 'image' ? 'I' : 'V';
+  publishCommand(socket, id, `PLAY ${job.jobId} ${job.size} ${job.crc32} ${kind}`);
 }
 
 export class DeviceBroker extends DurableObject {
@@ -132,11 +138,13 @@ export class DeviceBroker extends DurableObject {
     if (request.method !== 'GET') return new Response(null, { status: 404 });
     const current = await this.ctx.storage.get(key);
     if (path === '/status') {
-      return Response.json({
+      const result = {
         online: Boolean(this.subscriber(id)),
         jobId: current?.jobId ?? null,
         status: current?.status ?? 'idle',
-      });
+      };
+      if (current?.status === 'error' && current.reason) result.reason = current.reason;
+      return Response.json(result);
     }
     return new Response(null, { status: current && path === `/media/${current.jobId}` ? 204 : 404 });
   }
@@ -224,7 +232,7 @@ export class DeviceBroker extends DurableObject {
     const socket = this.subscriber(id);
     if (!socket) return;
     try {
-      publishCommand(socket, id, job);
+      publishJob(socket, id, job);
     } catch {
       closeSocket(socket, 1011, 'MQTT send failed');
     }
@@ -384,8 +392,9 @@ export class DeviceBroker extends DurableObject {
     if (!accepted) return;
 
     state.subscribed = true;
+    publishCommand(socket, state.id, 'CAPS error_reason');
     const job = await this.ctx.storage.get(`job:${state.id}`);
-    if (job?.status === 'queued') publishCommand(socket, state.id, job);
+    if (job?.status === 'queued') publishJob(socket, state.id, job);
   }
 
   async status(state, body) {
@@ -395,13 +404,19 @@ export class DeviceBroker extends DurableObject {
     }
     const message = readText(body.subarray(reader.offset));
     if (message === 'ready') return;
-    const result = /^([0-9a-f]{32}) (playing|error)$/.exec(message);
+    const result = STATUS_MESSAGE.exec(message);
     if (!result || result[0].length !== message.length) throw new PacketError('Invalid MQTT status');
-    const [, jobId, status] = result;
+    const [, jobId, status, reason] = result;
+    if (reason && (status !== 'error' || reason.length > MAX_REASON_LENGTH)) {
+      throw new PacketError('Invalid MQTT status reason');
+    }
     const key = `job:${state.id}`;
     const current = await this.ctx.storage.get(key);
-    if (current?.jobId === jobId && current.status !== status) {
-      await this.ctx.storage.put(key, { ...current, status });
-    }
+    if (current?.jobId !== jobId || (current.status === status && current.reason === reason)) return;
+
+    const next = { ...current, status };
+    if (reason) next.reason = reason;
+    else delete next.reason;
+    await this.ctx.storage.put(key, next);
   }
 }
