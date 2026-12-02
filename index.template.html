@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>TouchLCD4 素材播放器</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="shell header-inner">
+      <span class="brand"><span class="brand-mark" aria-hidden="true"></span>TouchLCD4</span>
+      <span class="board-name">Waveshare ESP32-S3-Touch-LCD-4 V4</span>
+    </div>
+  </header>
+
+  <main class="shell">
+    <div class="intro">
+      <h1>素材播放器</h1>
+      <p>裁剪并预览 480 × 480 素材，连接开发板即可上传播放。</p>
+    </div>
+    <p id="browserWarning" class="notice" role="status" hidden></p>
+
+    <div class="editor">
+      <section class="panel media" aria-labelledby="videoTitle">
+        <div class="row media-heading">
+          <div>
+            <h2 id="videoTitle">素材预览</h2>
+            <p id="sourceInfo" class="muted" aria-live="polite">尚未选择素材</p>
+          </div>
+          <button id="chooseVideoButton" class="button" type="button">选择素材</button>
+        </div>
+        <input id="videoInput" type="file"
+          accept="video/mp4,video/webm,video/quicktime,video/x-msvideo,.avi,image/jpeg,image/png,image/webp,image/gif,image/bmp,image/avif" hidden>
+        <div class="preview-frame">
+          <label id="emptyPreview" class="empty-preview" for="videoInput">
+            <span class="upload-mark" aria-hidden="true"></span>
+            <strong>拖入视频或图片</strong>
+            <span>或点击选择文件</span>
+          </label>
+        </div>
+        <div id="cropEditor" hidden>
+          <div class="crop-grid">
+            <div>
+              <p class="crop-label">原始素材 · 拖动裁剪框</p>
+              <div id="cropStage" class="crop-stage">
+                <div id="cropSurface" class="crop-surface">
+                  <video id="preview" playsinline muted preload="metadata" hidden aria-label="原始视频"></video>
+                  <img id="aviPreview" hidden alt="原始素材">
+                  <button id="cropBox" class="crop-box" type="button" aria-label="裁剪框，可使用方向键移动"></button>
+                </div>
+              </div>
+            </div>
+            <div>
+              <p class="crop-label">输出预览 · 480 × 480</p>
+              <canvas id="cropOutput" width="480" height="480" aria-label="480 × 480 裁剪预览"></canvas>
+            </div>
+          </div>
+          <div id="previewPlayback" class="preview-playback" hidden>
+            <button id="previewToggle" class="button" type="button">播放预览</button>
+            <input id="previewTime" type="range" min="0" max="1" step="any" value="0" aria-label="预览时间">
+            <span id="previewClock">0:00</span>
+          </div>
+          <div class="crop-controls">
+            <label class="field crop-zoom" for="cropZoom">裁剪缩放
+              <input id="cropZoom" type="range" min="1" max="4" step="0.05" value="1">
+            </label>
+            <button id="cropReset" class="button" type="button">恢复居中</button>
+          </div>
+        </div>
+        <div class="row media-caption">
+          <span>视频 · JPG · PNG · WebP</span>
+          <span>480 × 480</span>
+        </div>
+      </section>
+
+      <section class="panel controls" aria-label="设备与播放设置">
+        <section class="control-section" aria-labelledby="connectionTitle">
+          <h2 id="connectionTitle">连接设备</h2>
+          <div class="connection-modes" role="group" aria-label="传输方式">
+            <button class="button" type="button" data-mode="ble" aria-pressed="true">蓝牙</button>
+            <button class="button" type="button" data-mode="lan" aria-pressed="false">Wi-Fi 极速</button>
+            <button class="button" type="button" data-mode="usb" aria-pressed="false">USB 串口</button>
+            <button class="button" type="button" data-mode="cloud" aria-pressed="false">云端</button>
+          </div>
+          <div id="blePanel">
+            <div class="row device-row">
+              <div class="device-copy">
+                <div class="device-status">
+                  <span id="bleDot" class="status-dot" aria-hidden="true"></span>
+                  <span id="bleStatus" aria-live="polite">等待蓝牙连接</span>
+                </div>
+                <p id="bleDetails" class="muted">选择 TouchLCD4 播放器。</p>
+              </div>
+              <button id="bleConnect" class="button" type="button">连接蓝牙</button>
+              <button id="bleDisconnect" class="button" type="button" hidden>断开</button>
+            </div>
+            <button id="wifiGuide" class="link wifi-guide" type="button" hidden>通过蓝牙设置 Wi-Fi 极速</button>
+          </div>
+          <div id="lanPanel" hidden>
+            <div class="row device-row">
+              <div class="device-copy">
+                <div class="device-status">
+                  <span id="lanDot" class="status-dot" aria-hidden="true"></span>
+                  <span id="lanStatus" aria-live="polite">等待蓝牙引导</span>
+                </div>
+                <p id="lanDetails" class="muted">通过蓝牙获取板子的 Wi-Fi 状态。</p>
+              </div>
+              <button id="lanVerify" class="button" type="button" hidden>检测并启用</button>
+            </div>
+            <button id="guideConnect" class="button wifi-guide" type="button">先连接蓝牙</button>
+            <button id="wifiRefresh" class="link wifi-guide" type="button" hidden>刷新 Wi-Fi 状态</button>
+            <details id="wifiSetup" class="port-options" hidden>
+              <summary>让开发板加入 Wi-Fi</summary>
+              <form id="wifiForm" class="port-fields">
+                <label class="field">Wi-Fi 名称（支持 2.4 GHz）
+                  <input id="wifiSsid" type="text" maxlength="32" name="ssid" required autocomplete="off">
+                </label>
+                <label class="field">Wi-Fi 密码
+                  <input id="wifiPassword" type="password" maxlength="64" name="password" autocomplete="new-password"
+                    placeholder="开放网络可留空">
+                </label>
+                <button id="wifiJoin" class="button" type="submit">通过蓝牙配网</button>
+              </form>
+            </details>
+          </div>
+          <div id="usbPanel" hidden>
+          <div class="row device-row">
+            <div class="device-copy" aria-live="polite">
+              <div class="device-status">
+                <span id="connectionDot" class="status-dot" aria-hidden="true"></span>
+                <span id="deviceStatus">等待连接设备</span>
+              </div>
+              <p id="deviceDetails" class="muted">插入开发板后，点击智能连接。</p>
+            </div>
+            <button id="connectButton" class="button" type="button">智能连接</button>
+            <button id="disconnectButton" class="button" type="button" hidden disabled>断开</button>
+          </div>
+          <details id="portOptions" class="port-options">
+            <summary>串口设置</summary>
+            <div class="port-fields">
+              <label class="field" for="portSelect">已授权串口
+                <select id="portSelect"><option value="">智能匹配</option></select>
+              </label>
+              <div class="actions">
+                <button id="scanButton" class="button" type="button">重新检测</button>
+                <button id="manualPortButton" class="button" type="button">手动选择</button>
+              </div>
+              <label class="check"><input id="autoConnectInput" type="checkbox" checked>自动连接已授权设备</label>
+              <p id="portHint" class="muted" aria-live="polite"></p>
+            </div>
+          </details>
+          <button id="usbCloudGuide" class="link wifi-guide" type="button" hidden>通过 USB 设置云端连接</button>
+          </div>
+          <div id="cloudPanel" hidden>
+            <p id="cloudContext" class="notice cloud-context" hidden>请打开部署后的 HTTPS 网页使用云端发布和 USB 云端配网。</p>
+            <div class="port-fields">
+              <label class="field" for="cloudDeviceId">设备 ID
+                <input id="cloudDeviceId" type="text" maxlength="12" inputmode="text" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="12 位十六进制">
+              </label>
+              <label class="field" for="cloudOperatorKey">操作密钥
+                <input id="cloudOperatorKey" type="password" maxlength="64" autocomplete="new-password" autocapitalize="none" spellcheck="false" placeholder="64 位十六进制">
+              </label>
+            </div>
+            <div class="row device-row">
+              <div class="device-copy" role="status">
+                <div class="device-status">
+                  <span id="cloudDot" class="status-dot" aria-hidden="true"></span>
+                  <span id="cloudState">等待查询设备</span>
+                </div>
+                <p id="cloudJob" class="muted">填写设备 ID 和操作密钥后查询。</p>
+              </div>
+              <button id="cloudCheck" class="button" type="button">查询设备</button>
+            </div>
+            <details id="cloudSetup" class="port-options">
+              <summary>USB 首次配网</summary>
+              <form id="cloudSetupForm" class="port-fields" autocomplete="off">
+                <button id="cloudUsbConnect" class="button" type="button">连接 USB 并读取设备 ID</button>
+                <label class="field" for="cloudWifiSsid">Wi-Fi 名称（2.4 GHz）
+                  <input id="cloudWifiSsid" type="text" maxlength="32" required autocomplete="off" autocapitalize="none" spellcheck="false">
+                </label>
+                <label class="field" for="cloudWifiKey">Wi-Fi 密码
+                  <input id="cloudWifiKey" type="password" maxlength="64" autocomplete="new-password" placeholder="开放网络可留空">
+                </label>
+                <button id="cloudProvision" class="button" type="submit">写入云端设置</button>
+                <p id="cloudSetupHint" class="muted">先连接 USB 并读取设备 ID。Wi-Fi 密码通过串口写入设备。</p>
+              </form>
+            </details>
+          </div>
+        </section>
+
+        <section class="control-section" aria-labelledby="settingsTitle">
+          <div class="row section-heading">
+            <h2 id="settingsTitle">播放片段</h2>
+            <span id="settingsMeta" class="muted">15 fps · 无声</span>
+          </div>
+          <div id="videoTimeFields" class="time-fields">
+            <label class="field" for="startInput">起始（秒）
+              <input id="startInput" type="number" value="0" min="0" step="0.01" inputmode="decimal">
+            </label>
+            <label class="field" for="durationInput">时长（秒）
+              <input id="durationInput" type="number" value="30" min="0.01" step="0.01" inputmode="decimal">
+            </label>
+          </div>
+          <label class="field quality" for="qualityInput">
+            <span class="row">JPEG 画质 <output id="qualityValue" for="qualityInput">70%</output></span>
+            <input id="qualityInput" type="range" min="0.4" max="0.95" step="0.05" value="0.7">
+          </label>
+          <p id="conversionInfo" class="muted" aria-live="polite">默认取前 30 秒，转换预算最高 5 MB。</p>
+        </section>
+
+        <section class="control-section upload" aria-label="上传素材">
+          <button id="uploadButton" class="button primary" type="button" disabled>上传并播放</button>
+          <div class="row progress-label">
+            <span id="stageLabel" aria-live="polite">等待选择素材</span>
+            <span id="progressLabel">0%</span>
+          </div>
+          <progress id="progress" max="1" value="0" aria-label="当前操作进度"></progress>
+          <p id="errorMessage" class="notice error" role="alert" hidden></p>
+          <div class="actions upload-tools">
+            <button id="prepareButton" class="link" type="button" disabled>仅转换</button>
+            <button id="downloadButton" class="link" type="button" disabled>保存 MJPEG</button>
+            <button id="cancelButton" class="link" type="button" hidden disabled>取消</button>
+          </div>
+        </section>
+      </section>
+    </div>
+
+    <details class="panel utility">
+      <summary>固件与日志</summary>
+      <div class="utility-body">
+        <div class="row firmware">
+          <p id="firmwareHint" class="muted">适用于微雪 V4（16 MB Flash）。升级保留素材，首次安装或修复会清空素材。</p>
+          <button id="installButton" class="button" type="button" disabled>安装／修复播放器固件</button>
+        </div>
+        <pre id="log" aria-label="运行日志" tabindex="0">等待操作。</pre>
+      </div>
+    </details>
+    <footer>Chrome / Edge · 本地转换</footer>
+  </main>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

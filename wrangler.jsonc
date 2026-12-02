@@ -1,0 +1,16 @@
+{
+  "name": "touchlcd4-web-flasher",
+  "main": "cloud/worker.js",
+  "compatibility_date": "2026-11-21",
+  "keep_vars": true,
+  "preview_urls": false,
+  "assets": {
+    "directory": "./dist",
+    "run_worker_first": ["/api/*", "/mqtt"]
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "BROKER", "class_name": "DeviceBroker" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["DeviceBroker"] }],
+  "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "touchlcd4-media" }]
+}
