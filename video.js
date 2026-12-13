@@ -4,6 +4,9 @@ export const OUTPUT_FPS = 15;
 export const OUTPUT_SIZE = 480;
 export const MAX_FRAME_BYTES = 256 * 1024;
 export const DEFAULT_VIDEO_BUDGET = 5 * 1024 * 1024;
+const rgb565Header = new TextEncoder().encode("TLCD5651");
+const deflateHeader = new TextEncoder().encode("TLCD5Z01");
+export const RGB565_SIZE = rgb565Header.length + OUTPUT_SIZE * OUTPUT_SIZE * 2;
 
 export function jpegInfo(bytes) {
   if (bytes[0] !== 0xFF || bytes[1] !== 0xD8) throw new Error("JPEG 文件头无效");
@@ -123,10 +126,9 @@ export function aviFrameAt(source, time) {
 export function encodeRgb565(rgba) {
   const pixelCount = OUTPUT_SIZE * OUTPUT_SIZE;
   if (rgba.length !== pixelCount * 4) throw new Error("RGB565 图片必须是 480×480。");
-  const header = new TextEncoder().encode("TLCD5651");
-  const frame = new Uint8Array(header.length + pixelCount * 2);
-  frame.set(header);
-  const data = new DataView(frame.buffer, header.length);
+  const frame = new Uint8Array(RGB565_SIZE);
+  frame.set(rgb565Header);
+  const data = new DataView(frame.buffer, rgb565Header.length);
   // The panel is mounted upside down. Reverse pixel order for an exact 180° rotation.
   for (let index = 0; index < pixelCount; index++) {
     const offset = (pixelCount - 1 - index) * 4;
@@ -134,6 +136,22 @@ export function encodeRgb565(rgba) {
     data.setUint16(index * 2, value, true);
   }
   return frame;
+}
+
+export async function compressRgb565(media, signal) {
+  if (media.format !== "rgb565" || typeof CompressionStream !== "function") return media;
+  const [raw] = media.frames;
+  abortIfRequested(signal);
+  const pixels = raw.subarray(rgb565Header.length);
+  const stream = new Blob([pixels]).stream().pipeThrough(new CompressionStream("deflate"), { signal });
+  const compressed = new Uint8Array(await new Response(stream).arrayBuffer());
+  abortIfRequested(signal);
+  const total = deflateHeader.length + compressed.length;
+  if (total >= raw.length) return media;
+  const frame = new Uint8Array(total);
+  frame.set(deflateHeader);
+  frame.set(compressed, deflateHeader.length);
+  return { ...media, format: "rgb565-deflate", frames: [frame], total };
 }
 
 export async function prepareVideo(source, video, {

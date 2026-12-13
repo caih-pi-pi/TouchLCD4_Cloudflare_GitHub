@@ -5,6 +5,7 @@ const DEVICE_TOKEN = /^[0-9a-f]{64}$/;
 const JOB_ID = /^[0-9a-f]{32}$/;
 const CHECKSUM = /^[0-9a-f]{8}$/;
 const STATUS_MESSAGE = /^([0-9a-f]{32}) (downloading|playing|error)(?: ([a-z][a-z0-9]*(?:_[a-z0-9]+)*))?$/;
+const RGB565_DEFLATE_CAPABILITY = 'CAPS image_rgb565_deflate';
 const MAX_REASON_LENGTH = 40;
 const MAX_PACKET = 512;
 const MAX_FRAME = 4096;
@@ -142,8 +143,10 @@ export class DeviceBroker extends DurableObject {
     if (request.method !== 'GET') return new Response(null, { status: 404 });
     const current = await this.ctx.storage.get(key);
     if (path === '/status') {
+      const socket = this.subscriber(id);
       const result = {
-        online: Boolean(this.subscriber(id)),
+        online: Boolean(socket),
+        imageRgb565Deflate: socket?.deserializeAttachment()?.imageRgb565Deflate === true,
         jobId: current?.jobId ?? null,
         status: current?.status ?? 'idle',
       };
@@ -400,6 +403,7 @@ export class DeviceBroker extends DurableObject {
     state.subscribed = true;
     publishCommand(socket, state.id, 'CAPS error_reason');
     publishCommand(socket, state.id, 'CAPS serial_tls');
+    publishCommand(socket, state.id, RGB565_DEFLATE_CAPABILITY);
     const job = await this.ctx.storage.get(`job:${state.id}`);
     if (isPendingJob(job)) publishJob(socket, state.id, job);
   }
@@ -413,7 +417,13 @@ export class DeviceBroker extends DurableObject {
     const packetId = requiresAck ? reader.uint16() : 0;
     if (requiresAck && !packetId) throw new PacketError('Invalid MQTT publish packet identifier');
 
-    await this.storeStatus(state.id, readText(body.subarray(reader.offset)));
+    const message = readText(body.subarray(reader.offset));
+    if (message === RGB565_DEFLATE_CAPABILITY) {
+      if (requiresAck || !state.subscribed) throw new PacketError('Invalid MQTT capability announcement');
+      state.imageRgb565Deflate = true;
+    } else {
+      await this.storeStatus(state.id, message);
+    }
     if (requiresAck && socket.readyState === WebSocket.OPEN) {
       sendPacket(socket, 0x40, [packetId >> 8, packetId & 0xff]);
     }

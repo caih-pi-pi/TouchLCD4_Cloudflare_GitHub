@@ -4,7 +4,7 @@ import {
   cloudAvailable, cloudFailureMessage, encodeWifi, getCloudStatus, getSerialCloudDevice, provisionCloudDevice,
   uploadCloudMedia, validCloudDevice, validOperatorKey,
 } from "./cloud.js";
-import { prepareVideo, DEFAULT_VIDEO_BUDGET } from "./video.js";
+import { compressRgb565, prepareVideo, DEFAULT_VIDEO_BUDGET, RGB565_SIZE } from "./video.js";
 import { createCropEditor } from "./crop.js";
 import { scanWifiNetworks } from "./wifi-scan.js";
 import { PORT_FILTERS, candidatePorts, portKey, portLabel } from "./ports.js";
@@ -619,7 +619,7 @@ function outputFormat() {
 
 function conversionHint() {
   switch (outputFormat()) {
-    case "rgb565": return "480×480，按屏幕原生 RGB565 发送，无 JPEG 压缩。透明区域显示为黑色。";
+    case "rgb565": return "480×480 原生像素。新版播放器自动使用更小的无损格式，透明区域显示为黑色。";
     case "jpeg": return "480×480 JPEG，兼容旧版播放器。";
     default: return "默认取前 30 秒，转换预算最高 5 MB。";
   }
@@ -664,8 +664,9 @@ async function selectMedia(file) {
 }
 
 async function convert(signal) {
-  const budget = Math.min(DEFAULT_VIDEO_BUDGET, activeInfo()?.upload_max ?? DEFAULT_VIDEO_BUDGET);
   const format = outputFormat();
+  const budget = format === "rgb565" ? RGB565_SIZE :
+    Math.min(DEFAULT_VIDEO_BUDGET, activeInfo()?.upload_max ?? DEFAULT_VIDEO_BUDGET);
   if (state.prepared?.format === format && state.prepared.total <= budget) return state.prepared;
   progress(0, "正在准备素材…");
   state.prepared = null;
@@ -684,6 +685,20 @@ async function convert(signal) {
   progress(1, still ? "图片已准备好" : "视频已准备好");
   log(`转换完成，${prepared.frameCount} 帧，${formatBytes(prepared.total)}`);
   return prepared;
+}
+
+async function prepareTransfer(prepared, cloud, signal) {
+  if (prepared.format !== "rgb565" || typeof CompressionStream !== "function") return prepared;
+  const supported = cloud ? (await getCloudStatus(cloud.id, cloud.key, signal)).imageRgb565Deflate :
+    activeInfo()?.image_rgb565_deflate;
+  if (supported !== true) return prepared;
+  const payload = await compressRgb565(prepared, signal);
+  if (payload !== prepared) {
+    const savings = `${formatBytes(prepared.total)} → ${formatBytes(payload.total)}`;
+    $("conversionInfo").textContent = `RGB565 无损压缩 · ${savings}`;
+    log(`RGB565 无损压缩 ${savings}`);
+  }
+  return payload;
 }
 
 async function installFirmware() {
@@ -816,20 +831,21 @@ $("uploadButton").addEventListener("click", () => runAction("upload", async (sig
   if (state.mode === "cloud" && !cloud) throw new Error("请填写设备 ID 和操作密钥。");
   if (!cloud && !activeInfo()) throw new Error("请先连接开发板");
   const prepared = await convert(signal);
-  const { kind } = prepared;
+  const payload = await prepareTransfer(prepared, cloud, signal);
+  const { kind, frames, format, total } = payload;
   if (cloud) {
     stopCloudMonitor();
-    progress(0, `正在发布 ${formatBytes(prepared.total)} 素材…`);
-    const job = await uploadCloudMedia(cloud.id, cloud.key, prepared, signal);
+    progress(0, `正在发布 ${formatBytes(total)} 素材…`);
+    const job = await uploadCloudMedia(cloud.id, cloud.key, payload, signal);
     renderCloudStatus(job);
     progress(1, "云端已接收，播放状态请见设备面板");
     monitorCloud(cloud);
     return;
   }
-  progress(0, `正在通过 USB 上传 ${formatBytes(prepared.total)}…`);
+  progress(0, `正在通过 USB 上传 ${formatBytes(total)}…`);
   const onProgress = (fraction, sent, total) =>
     progress(fraction, `USB 上传 ${formatBytes(sent)} / ${formatBytes(total)}`);
-  const result = await uploadVideo(state.session, prepared.frames, { signal, onProgress, kind, format: prepared.format });
+  const result = await uploadVideo(state.session, frames, { signal, onProgress, kind, format });
   state.info = await probePlayer(state.session, { signal }).catch(() => state.info);
   showDevice();
   progress(1, kind === "image" ? "上传成功，图片已显示" : "上传成功，开发板已开始循环播放");
