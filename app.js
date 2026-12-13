@@ -252,7 +252,8 @@ function selectMode(mode) {
 function renderCloudStatus({ online, jobId, status, reason } = {}) {
   const titles = { idle: "暂无发布任务", queued: "已排队", processing: "设备处理中",
     downloading: "设备正在下载", playing: "正在播放", error: "设备处理失败" };
-  const device = typeof online === "boolean" ? (online ? "设备在线" : "设备离线") : "等待查询设备";
+  const device = online === true ? "设备在线" :
+    online === false ? (status === "downloading" ? "MQTT 待重连" : "设备离线") : "等待查询设备";
   let job = titles[status] || "填写设备 ID 和操作密钥后查询。";
   if (status === "queued" && online === false) job = "已排队，设备上线后处理";
   if (jobId) job += ` · 任务 ${jobId}`;

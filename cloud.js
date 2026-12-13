@@ -43,11 +43,14 @@ export function validOperatorKey(value) {
   return typeof value === "string" && hexKey.test(value);
 }
 
-function mqttUriForPage() {
-  if (!cloudAvailable() || location.port) throw new Error("USB 配网需要从标准 HTTPS 端口打开本站。");
-  const uri = `wss://${location.host}/mqtt`;
-  if (uri.length > 159) throw new Error("当前站点域名过长，无法写入设备。");
-  return uri;
+function validMqttUri(value) {
+  if (typeof value !== "string" || value.length > 159) return false;
+  try {
+    const url = new URL(value);
+    return /^[a-z0-9.-]+$/.test(url.hostname) && value === `wss://${url.hostname}/mqtt`;
+  } catch {
+    return false;
+  }
 }
 
 async function requestCloud(id, key, action, { body, signal, headers, status = 200 } = {}) {
@@ -134,12 +137,11 @@ export function encodeWifi(name, password, scannedSsid) {
 }
 
 export async function provisionCloudDevice(session, id, operatorKey, wifi, signal) {
-  const mqttUri = mqttUriForPage();
   const provision = await requestCloud(id, operatorKey, "provision", { signal });
-  if (!hexKey.test(provision?.token || "") || provision.mqttUri !== mqttUri) {
+  if (!hexKey.test(provision?.token || "") || !validMqttUri(provision.mqttUri)) {
     throw new Error("云端返回的设备凭据或 MQTT 地址无效。");
   }
-  await session.command(`CLOUD_CONFIG ${wifi} ${mqttUri} ${provision.token}`, line => line === "CLOUD_CONFIG_OK", {
+  await session.command(`CLOUD_CONFIG ${wifi} ${provision.mqttUri} ${provision.token}`, line => line === "CLOUD_CONFIG_OK", {
     timeout: 10000, signal,
   }).catch(error => {
     const errors = {

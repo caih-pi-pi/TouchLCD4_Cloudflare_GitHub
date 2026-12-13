@@ -42,6 +42,19 @@ function brokerRequest(env, id, path, body) {
   });
 }
 
+function deviceMqttUri(requestUrl, configuredOrigin) {
+  try {
+    const origin = configuredOrigin ? new URL(configuredOrigin) : requestUrl;
+    if (origin.protocol !== "https:" || origin.port || origin.username || origin.password ||
+        (configuredOrigin && (origin.pathname !== "/" || origin.search || origin.hash))) return null;
+    const endpoint = new URL("/mqtt", origin);
+    endpoint.protocol = "wss:";
+    return endpoint.href.length <= 159 ? endpoint.href : null;
+  } catch {
+    return null;
+  }
+}
+
 function objectKey(id, jobId) {
   return `${id}/${jobId}`;
 }
@@ -122,9 +135,9 @@ async function route(request, env, ctx) {
     return json(await result.json(), result.status);
   }
   if (operation === "provision" && request.method === "POST") {
-    const endpoint = new URL("/mqtt", url);
-    endpoint.protocol = "wss:";
-    return json({ token: await deviceToken(env, id), mqttUri: endpoint.href });
+    const mqttUri = deviceMqttUri(url, env.DEVICE_ORIGIN);
+    if (!mqttUri) return json({ error: "invalid_device_origin" }, 503);
+    return json({ token: await deviceToken(env, id), mqttUri });
   }
   if (operation === "media" && request.method === "POST") return enqueue(request, env, ctx, id);
   return json({ error: "method_not_allowed" }, 405);

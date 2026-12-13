@@ -4,7 +4,7 @@ const DEVICE_ID = /^[0-9a-f]{12}$/;
 const DEVICE_TOKEN = /^[0-9a-f]{64}$/;
 const JOB_ID = /^[0-9a-f]{32}$/;
 const CHECKSUM = /^[0-9a-f]{8}$/;
-const STATUS_MESSAGE = /^([0-9a-f]{32}) (playing|error)(?: ([a-z][a-z0-9]*(?:_[a-z0-9]+)*))?$/;
+const STATUS_MESSAGE = /^([0-9a-f]{32}) (downloading|playing|error)(?: ([a-z][a-z0-9]*(?:_[a-z0-9]+)*))?$/;
 const MAX_REASON_LENGTH = 40;
 const MAX_PACKET = 512;
 const MAX_FRAME = 4096;
@@ -122,6 +122,10 @@ function publishJob(socket, id, job) {
   publishCommand(socket, id, `PLAY ${job.jobId} ${job.size} ${job.crc32} ${kind}`);
 }
 
+function isPendingJob(job) {
+  return job?.status === 'queued' || job?.status === 'downloading';
+}
+
 export class DeviceBroker extends DurableObject {
   // A partial CONNECT can contain password bytes. Keep it in memory during the short handshake.
   connectFragments = new WeakMap();
@@ -164,7 +168,7 @@ export class DeviceBroker extends DurableObject {
         if (current.size !== job.size || current.crc32 !== job.crc32 || current.kind !== job.kind) {
           return new Response(null, { status: 409 });
         }
-        if (current.status === 'queued') this.deliver(id, current);
+        if (isPendingJob(current)) this.deliver(id, current);
         return Response.json({ jobId, status: current.status, previousJobId: null });
       }
 
@@ -280,7 +284,7 @@ export class DeviceBroker extends DurableObject {
     let offset = 0;
     while (offset < bytes.length && socket.readyState === WebSocket.OPEN) {
       const type = bytes[offset];
-      if (state.id ? ![0x30, 0x82, 0xc0, 0xe0].includes(type) : type !== 0x10) {
+      if (state.id ? ![0x30, 0x32, 0x3a, 0x82, 0xc0, 0xe0].includes(type) : type !== 0x10) {
         throw new PacketError('Unexpected MQTT packet');
       }
       const packet = packetEnd(bytes, offset);
@@ -312,7 +316,9 @@ export class DeviceBroker extends DurableObject {
         await this.subscribe(socket, state, body);
         break;
       case 0x30:
-        await this.status(state, body);
+      case 0x32:
+      case 0x3a:
+        await this.publishStatus(socket, state, type, body);
         break;
       case 0xc0:
         if (body.length) throw new PacketError('Invalid MQTT ping');
@@ -393,16 +399,27 @@ export class DeviceBroker extends DurableObject {
 
     state.subscribed = true;
     publishCommand(socket, state.id, 'CAPS error_reason');
+    publishCommand(socket, state.id, 'CAPS serial_tls');
     const job = await this.ctx.storage.get(`job:${state.id}`);
-    if (job?.status === 'queued') publishJob(socket, state.id, job);
+    if (isPendingJob(job)) publishJob(socket, state.id, job);
   }
 
-  async status(state, body) {
+  async publishStatus(socket, state, type, body) {
     const reader = new PacketReader(body);
     if (reader.string() !== `touchlcd4/${state.id}/status`) {
       throw new PacketError('MQTT publish denied', 1008);
     }
-    const message = readText(body.subarray(reader.offset));
+    const requiresAck = type !== 0x30;
+    const packetId = requiresAck ? reader.uint16() : 0;
+    if (requiresAck && !packetId) throw new PacketError('Invalid MQTT publish packet identifier');
+
+    await this.storeStatus(state.id, readText(body.subarray(reader.offset)));
+    if (requiresAck && socket.readyState === WebSocket.OPEN) {
+      sendPacket(socket, 0x40, [packetId >> 8, packetId & 0xff]);
+    }
+  }
+
+  async storeStatus(id, message) {
     if (message === 'ready') return;
     const result = STATUS_MESSAGE.exec(message);
     if (!result || result[0].length !== message.length) throw new PacketError('Invalid MQTT status');
@@ -410,9 +427,10 @@ export class DeviceBroker extends DurableObject {
     if (reason && (status !== 'error' || reason.length > MAX_REASON_LENGTH)) {
       throw new PacketError('Invalid MQTT status reason');
     }
-    const key = `job:${state.id}`;
+    const key = `job:${id}`;
     const current = await this.ctx.storage.get(key);
     if (current?.jobId !== jobId || (current.status === status && current.reason === reason)) return;
+    if (status === 'downloading' && !isPendingJob(current)) return;
 
     const next = { ...current, status };
     if (reason) next.reason = reason;
