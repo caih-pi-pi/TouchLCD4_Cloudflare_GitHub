@@ -17,6 +17,7 @@ const failureMessages = {
   upload_crc: "下载的素材未通过完整性校验。请重新发布。",
   upload_jpeg: "开发板无法解码素材的首帧。请重新转换为 480×480 JPEG 或 MJPEG 后发布。",
   upload_rgb565: "开发板收到的 RGB565 图片格式不完整。请重新转换并发布。",
+  upload_video_deflate: "开发板无法完整解压视频。请重新转换并发布。",
   upload_backup: "开发板无法备份旧素材。请通过 USB 查看设备日志。",
   upload_commit: "开发板无法替换素材文件。请通过 USB 查看设备日志。",
   upload_display: "素材未能显示到屏幕上。请通过 USB 查看设备日志。",

@@ -9,6 +9,7 @@ export const MAX_FRAME_BYTES = 256 * 1024;
 export const DEFAULT_VIDEO_BUDGET = 5 * 1024 * 1024;
 const rgb565Header = new TextEncoder().encode("TLCD5651");
 const deflateHeader = new TextEncoder().encode("TLCD5Z01");
+const deflateVideoHeader = new TextEncoder().encode("TLCDVZ01");
 export const RGB565_SIZE = rgb565Header.length + OUTPUT_SIZE * OUTPUT_SIZE * 2;
 
 export function jpegInfo(bytes) {
@@ -141,20 +142,37 @@ export function encodeRgb565(rgba) {
   return frame;
 }
 
+async function deflateParts(parts, signal) {
+  abortIfRequested(signal);
+  const stream = new Blob(parts).stream().pipeThrough(new CompressionStream("deflate"), { signal });
+  const compressed = new Uint8Array(await new Response(stream).arrayBuffer());
+  abortIfRequested(signal);
+  return compressed;
+}
+
 export async function compressRgb565(media, signal) {
   if (media.format !== "rgb565" || typeof CompressionStream !== "function") return media;
   const [raw] = media.frames;
-  abortIfRequested(signal);
-  const pixels = raw.subarray(rgb565Header.length);
-  const stream = new Blob([pixels]).stream().pipeThrough(new CompressionStream("deflate"), { signal });
-  const compressed = new Uint8Array(await new Response(stream).arrayBuffer());
-  abortIfRequested(signal);
+  const compressed = await deflateParts([raw.subarray(rgb565Header.length)], signal);
   const total = deflateHeader.length + compressed.length;
   if (total >= raw.length) return media;
   const frame = new Uint8Array(total);
   frame.set(deflateHeader);
   frame.set(compressed, deflateHeader.length);
   return { ...media, format: "rgb565-deflate", frames: [frame], total };
+}
+
+export async function compressMjpeg(media, signal) {
+  if (media.format !== "mjpeg" || typeof CompressionStream !== "function" || media.total <= 1024) return media;
+  const compressed = await deflateParts(media.frames, signal);
+  const headerLength = deflateVideoHeader.length + 4;
+  const total = headerLength + compressed.length;
+  const requiredSavings = Math.max(1024, Math.ceil(media.total * .05));
+  if (media.total - total < requiredSavings) return media;
+  const header = new Uint8Array(headerLength);
+  header.set(deflateVideoHeader);
+  new DataView(header.buffer).setUint32(deflateVideoHeader.length, media.total, true);
+  return { ...media, format: "mjpeg-deflate", frames: [header, compressed], total };
 }
 
 export async function prepareVideo(source, video, {

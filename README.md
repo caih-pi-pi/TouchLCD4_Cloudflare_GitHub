@@ -10,6 +10,8 @@
 
 支持浏览器可解码的 JPG、PNG、WebP、MP4、WebM、MOV 和 MJPEG AVI。图片默认以屏幕原生 RGB565 传输，480×480 原图可逐像素显示。确认设备支持后，网页会在压缩更小时自动使用无损 DEFLATE。旧版固件可选 JPEG。视频以 MJPEG 保存，转换预算最多 5 MiB，同时受设备剩余空间限制。
 
+设备支持时，网页会试压缩 MJPEG。带上压缩文件头后至少节省 5% 且至少节省 1 KiB，才在 MQTT 与 USB 传输中使用 DEFLATE。设备解压校验后保存原 MJPEG，保留所选帧率和画质。
+
 ### 传输方式
 
 - **云端 MQTT** 适合远程换片。先通过 USB 配网一次，再通过网页上传素材到私有 R2。MQTT 通知设备下载并回报播放状态。请按 [Cloudflare Free 部署指南](./DEPLOY-CLOUDFLARE.md) 发布网页和 MQTT 服务。

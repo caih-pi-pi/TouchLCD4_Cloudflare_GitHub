@@ -184,6 +184,7 @@ export async function uploadVideo(session, frames, { signal, kind = "video", for
   if (format === "rgb565" && !info.image_rgb565) throw new Error("此固件需要升级后才能显示 RGB565。");
   if (format === "rgb565-deflate" && !info.image_rgb565_deflate) throw new Error("此固件需要升级后才能解压 RGB565。");
   if (timedVideo && !info.video_fps_header) throw new Error("自选帧率需要新版播放器固件。");
+  if (format === "mjpeg-deflate" && !info.video_deflate) throw new Error("无损压缩视频需要新版播放器固件。");
   const total = frames.reduce((sum, frame) => sum + frame.length, 0);
   if (!total || total > info.upload_max) {
     throw new Error("视频超过当前可用存储空间，请缩短片段或降低 JPEG 质量");

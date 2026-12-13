@@ -8,6 +8,7 @@ const STATUS_MESSAGE = /^([0-9a-f]{32}) (downloading|playing|error)(?: ([a-z][a-
 const DEVICE_CAPABILITIES = new Map([
   ['CAPS image_rgb565_deflate', 'imageRgb565Deflate'],
   ['CAPS video_fps_header', 'videoFpsHeader'],
+  ['CAPS video_deflate', 'videoDeflate'],
   ['CAPS download_display', 'downloadDisplay'],
 ]);
 export const DOWNLOAD_DISPLAY_CODES = new Map([
@@ -162,6 +163,7 @@ export class DeviceBroker extends DurableObject {
         online: Boolean(socket),
         imageRgb565Deflate: state?.imageRgb565Deflate === true,
         videoFpsHeader: state?.videoFpsHeader === true,
+        videoDeflate: state?.videoDeflate === true,
         downloadDisplay: state?.downloadDisplay === true,
         jobId: current?.jobId ?? null,
         status: current?.status ?? 'idle',

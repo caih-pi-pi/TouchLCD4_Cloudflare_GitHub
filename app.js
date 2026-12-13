@@ -4,7 +4,7 @@ import {
   cloudAvailable, cloudFailureMessage, encodeWifi, getCloudStatus, getSerialCloudDevice, provisionCloudDevice,
   uploadCloudMedia, validCloudDevice, validOperatorKey,
 } from "./cloud.js";
-import { compressRgb565, prepareVideo, DEFAULT_VIDEO_BUDGET, OUTPUT_FPS, RGB565_SIZE } from "./video.js";
+import { compressMjpeg, compressRgb565, prepareVideo, DEFAULT_VIDEO_BUDGET, OUTPUT_FPS, RGB565_SIZE } from "./video.js";
 import { createCropEditor } from "./crop.js";
 import { scanWifiNetworks } from "./wifi-scan.js";
 import { PORT_FILTERS, candidatePorts, portKey, portLabel } from "./ports.js";
@@ -689,19 +689,24 @@ async function convert(signal) {
 
 async function prepareTransfer(prepared, cloud, signal) {
   const timedVideo = prepared.kind === "video" && prepared.fps !== OUTPUT_FPS;
-  const rawImage = prepared.format === "rgb565" && typeof CompressionStream === "function";
-  if (!timedVideo && !rawImage) return prepared;
+  const canDeflate = typeof CompressionStream === "function";
+  const rawImage = canDeflate && prepared.format === "rgb565";
+  const mjpeg = canDeflate && prepared.format === "mjpeg";
+  if (!timedVideo && !rawImage && !mjpeg) return prepared;
   const capabilities = cloud ? await getCloudStatus(cloud.id, cloud.key, signal) : activeInfo();
   if (timedVideo && !(cloud ? capabilities?.videoFpsHeader : capabilities?.video_fps_header)) {
     throw new Error("自选帧率需要在线的新版播放器。请升级固件并连接设备，或使用 15 fps。");
   }
-  const compressedSupported = cloud ? capabilities?.imageRgb565Deflate : capabilities?.image_rgb565_deflate;
-  if (!rawImage || compressedSupported !== true) return prepared;
-  const payload = await compressRgb565(prepared, signal);
+  const imageDeflate = cloud ? capabilities?.imageRgb565Deflate : capabilities?.image_rgb565_deflate;
+  const videoDeflate = cloud ? capabilities?.videoDeflate : capabilities?.video_deflate;
+  let payload = prepared;
+  if (rawImage && imageDeflate === true) payload = await compressRgb565(prepared, signal);
+  if (mjpeg && videoDeflate === true) payload = await compressMjpeg(prepared, signal);
   if (payload !== prepared) {
     const savings = `${formatBytes(prepared.total)} → ${formatBytes(payload.total)}`;
-    $("conversionInfo").textContent = `RGB565 无损压缩 · ${savings}`;
-    log(`RGB565 无损压缩 ${savings}`);
+    const label = rawImage ? "RGB565" : "MJPEG";
+    $("conversionInfo").textContent = `${label} 无损压缩 · ${savings}`;
+    log(`${label} 无损压缩 ${savings}`);
   }
   return payload;
 }
