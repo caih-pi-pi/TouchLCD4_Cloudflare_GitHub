@@ -1,3 +1,4 @@
+import { DOWNLOAD_DISPLAY_CODES } from "./broker.js";
 export { DeviceBroker } from "./broker.js";
 
 const ID = /^[a-f0-9]{12}$/;
@@ -64,14 +65,16 @@ async function enqueue(request, env, ctx, id) {
   const size = Number(length);
   const kind = request.headers.get("X-Media-Kind");
   const crc32 = request.headers.get("X-Media-CRC32") ?? "";
+  const downloadDisplay = request.headers.get("X-Download-Display") ?? undefined;
   if (!/^[1-9][0-9]*$/.test(length) || !request.body) return json({ error: "length_required" }, 411);
   if (size > MAX_MEDIA) return json({ error: "media_too_large" }, 413);
-  if ((kind !== "image" && kind !== "video") || !/^[a-f0-9]{8}$/.test(crc32)) {
+  if ((kind !== "image" && kind !== "video") || !/^[a-f0-9]{8}$/.test(crc32) ||
+      (downloadDisplay !== undefined && !DOWNLOAD_DISPLAY_CODES.has(downloadDisplay))) {
     return json({ error: "invalid_media_metadata" }, 400);
   }
 
   const jobId = crypto.randomUUID().replaceAll("-", "");
-  const job = { id, jobId, size, crc32, kind };
+  const job = { id, jobId, size, crc32, kind, downloadDisplay };
   const key = objectKey(id, jobId);
   const { readable, writable } = new FixedLengthStream(size);
   await Promise.all([

@@ -163,7 +163,7 @@ summary { font-size: .875rem; font-weight: 650; }
 .check { display: flex; align-items: center; gap: 7px; font-size: .875rem; }
 .check input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
 .section-heading { margin-bottom: 11px; }
-.time-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.time-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .field { display: grid; gap: 5px; min-width: 0; font-size: .875rem; font-weight: 600; }
 select, input[type="number"], input[type="text"], input[type="password"] {
   width: 100%;
@@ -208,6 +208,7 @@ progress { display: block; width: 100%; height: 5px; accent-color: var(--accent)
 }
 .cloud-guide { margin-top: 9px; }
 .cloud-context { margin: 10px 0 0; }
+.cloud-download-display { margin-top: 10px; }
 #cloudDeviceId { font-family: var(--mono); }
 #cloudJob, #cloudSetupHint { overflow-wrap: anywhere; }
 .notice { margin-bottom: 14px; padding: 10px 12px; border-radius: 8px; font-size: .875rem; color: #794e19; background: #fff4dc; }

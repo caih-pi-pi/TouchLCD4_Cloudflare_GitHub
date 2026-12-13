@@ -1,6 +1,9 @@
 import { abortIfRequested } from "./serial.js";
 
 export const OUTPUT_FPS = 15;
+export const MIN_VIDEO_FPS = 5;
+export const MAX_VIDEO_FPS = 24;
+const videoFpsHeader = new TextEncoder().encode("TLCDFPS1");
 export const OUTPUT_SIZE = 480;
 export const MAX_FRAME_BYTES = 256 * 1024;
 export const DEFAULT_VIDEO_BUDGET = 5 * 1024 * 1024;
@@ -156,17 +159,20 @@ export async function compressRgb565(media, signal) {
 
 export async function prepareVideo(source, video, {
   start, duration, quality, crop = centeredCrop(source), budget = DEFAULT_VIDEO_BUDGET,
-  imageFormat = "jpeg", signal, onProgress = () => {},
+  imageFormat = "jpeg", fps = OUTPUT_FPS, signal, onProgress = () => {},
 }) {
   const still = source.kind === "image";
+  if (!still && (!Number.isInteger(fps) || fps < MIN_VIDEO_FPS || fps > MAX_VIDEO_FPS)) {
+    throw new Error(`视频帧率须为 ${MIN_VIDEO_FPS} 至 ${MAX_VIDEO_FPS} 的整数。`);
+  }
   const availableDuration = source.duration;
   if (!still && (!Number.isFinite(start) || !Number.isFinite(duration) || start < 0 || duration <= 0 ||
       start >= availableDuration || start + duration > availableDuration + 0.05)) {
     throw new Error("片段的开始时间和时长超出了原视频范围");
   }
   const frameCount = still ? 1 : Math.max(1,
-    Math.ceil(Math.min(duration, availableDuration - start) * OUTPUT_FPS - 1e-6));
-  if (frameCount > 15 * 60 * 10) throw new Error("片段过长，请先缩短视频");
+    Math.ceil(Math.min(duration, availableDuration - start) * fps - 1e-6));
+  if (!still && frameCount > fps * 60 * 10) throw new Error("片段过长，请先缩短视频");
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = OUTPUT_SIZE;
   const context = canvas.getContext("2d", { alpha: false });
@@ -181,15 +187,16 @@ export async function prepareVideo(source, video, {
   }
   context.translate(OUTPUT_SIZE, OUTPUT_SIZE);
   context.rotate(Math.PI);
-  const frames = [];
-  let total = 0;
+  const timed = !still && fps !== OUTPUT_FPS;
+  const frames = timed ? [Uint8Array.of(...videoFpsHeader, fps)] : [];
+  let total = timed ? frames[0].length : 0;
   video.pause();
   for (let index = 0; index < frameCount; index++) {
     abortIfRequested(signal);
     if (still) {
       drawCrop(context, source.image, crop);
     } else {
-      const time = Math.max(0, Math.min(start + index / OUTPUT_FPS, availableDuration - 0.001));
+      const time = Math.max(0, Math.min(start + index / fps, availableDuration - 0.001));
       if (source.kind === "avi") {
         const frame = aviFrameAt(source, time);
         const bitmap = await createImageBitmap(new Blob([frame], { type: "image/jpeg" }));
@@ -217,5 +224,5 @@ export async function prepareVideo(source, video, {
     onProgress((index + 1) / frameCount, total, index + 1, frameCount);
   }
   return { kind: still ? "image" : "video", format: still ? "jpeg" : "mjpeg", frames, total, frameCount,
-    duration: still ? 0 : frameCount / OUTPUT_FPS, start, quality };
+    fps: still ? 0 : fps, duration: still ? 0 : frameCount / fps, start, quality };
 }

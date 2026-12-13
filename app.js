@@ -4,7 +4,7 @@ import {
   cloudAvailable, cloudFailureMessage, encodeWifi, getCloudStatus, getSerialCloudDevice, provisionCloudDevice,
   uploadCloudMedia, validCloudDevice, validOperatorKey,
 } from "./cloud.js";
-import { compressRgb565, prepareVideo, DEFAULT_VIDEO_BUDGET, RGB565_SIZE } from "./video.js";
+import { compressRgb565, prepareVideo, DEFAULT_VIDEO_BUDGET, OUTPUT_FPS, RGB565_SIZE } from "./video.js";
 import { createCropEditor } from "./crop.js";
 import { scanWifiNetworks } from "./wifi-scan.js";
 import { PORT_FILTERS, candidatePorts, portKey, portLabel } from "./ports.js";
@@ -138,7 +138,7 @@ function clearError() {
 
 function settings() {
   return { start: Number($("startInput").value), duration: Number($("durationInput").value),
-    quality: Number($("qualityInput").value) };
+    quality: Number($("qualityInput").value), fps: Number($("videoFps").value) };
 }
 
 function activeInfo() {
@@ -201,8 +201,9 @@ function refreshControls() {
   $("videoInput").disabled = busy;
   $("chooseVideoButton").disabled = busy;
   cropEditor.setBusy(busy);
-  for (const id of ["startInput", "durationInput", "qualityInput"]) $(id).disabled = busy;
+  for (const id of ["startInput", "durationInput", "qualityInput", "videoFps", "downloadDisplay"]) $(id).disabled = busy;
   const still = state.source?.kind === "image";
+  $("settingsMeta").textContent = still ? "480×480 · 静态" : `${$("videoFps").value} fps · 无声`;
   const format = outputFormat();
   $("imageFormatField").hidden = !still || connectedLegacyImagePlayer();
   $("imageFormat").disabled = busy;
@@ -648,7 +649,6 @@ async function selectMedia(file) {
     const still = kind === "image";
     $("videoTimeFields").hidden = still;
     $("settingsTitle").textContent = still ? "图片设置" : "播放片段";
-    $("settingsMeta").textContent = still ? "480×480 · 静态" : "15 fps · 无声";
     if (!still) {
       const length = Math.min(30, duration);
       $("startInput").value = "0";
@@ -681,17 +681,22 @@ async function convert(signal) {
   state.prepared = prepared;
   const still = prepared.kind === "image";
   $("conversionInfo").textContent = still ? `480×480 ${prepared.format.toUpperCase()} · ${formatBytes(prepared.total)}` :
-    `${prepared.frameCount} 帧 · ${prepared.duration.toFixed(1)} 秒 · ${formatBytes(prepared.total)}`;
+    `${prepared.fps} fps · ${prepared.frameCount} 帧 · ${prepared.duration.toFixed(1)} 秒 · ${formatBytes(prepared.total)}`;
   progress(1, still ? "图片已准备好" : "视频已准备好");
   log(`转换完成，${prepared.frameCount} 帧，${formatBytes(prepared.total)}`);
   return prepared;
 }
 
 async function prepareTransfer(prepared, cloud, signal) {
-  if (prepared.format !== "rgb565" || typeof CompressionStream !== "function") return prepared;
-  const supported = cloud ? (await getCloudStatus(cloud.id, cloud.key, signal)).imageRgb565Deflate :
-    activeInfo()?.image_rgb565_deflate;
-  if (supported !== true) return prepared;
+  const timedVideo = prepared.kind === "video" && prepared.fps !== OUTPUT_FPS;
+  const rawImage = prepared.format === "rgb565" && typeof CompressionStream === "function";
+  if (!timedVideo && !rawImage) return prepared;
+  const capabilities = cloud ? await getCloudStatus(cloud.id, cloud.key, signal) : activeInfo();
+  if (timedVideo && !(cloud ? capabilities?.videoFpsHeader : capabilities?.video_fps_header)) {
+    throw new Error("自选帧率需要在线的新版播放器。请升级固件并连接设备，或使用 15 fps。");
+  }
+  const compressedSupported = cloud ? capabilities?.imageRgb565Deflate : capabilities?.image_rgb565_deflate;
+  if (!rawImage || compressedSupported !== true) return prepared;
   const payload = await compressRgb565(prepared, signal);
   if (payload !== prepared) {
     const savings = `${formatBytes(prepared.total)} → ${formatBytes(payload.total)}`;
@@ -836,7 +841,7 @@ $("uploadButton").addEventListener("click", () => runAction("upload", async (sig
   if (cloud) {
     stopCloudMonitor();
     progress(0, `正在发布 ${formatBytes(total)} 素材…`);
-    const job = await uploadCloudMedia(cloud.id, cloud.key, payload, signal);
+    const job = await uploadCloudMedia(cloud.id, cloud.key, { ...payload, downloadDisplay: $("downloadDisplay").value }, signal);
     renderCloudStatus(job);
     progress(1, "云端已接收，播放状态请见设备面板");
     monitorCloud(cloud);
@@ -845,7 +850,8 @@ $("uploadButton").addEventListener("click", () => runAction("upload", async (sig
   progress(0, `正在通过 USB 上传 ${formatBytes(total)}…`);
   const onProgress = (fraction, sent, total) =>
     progress(fraction, `USB 上传 ${formatBytes(sent)} / ${formatBytes(total)}`);
-  const result = await uploadVideo(state.session, frames, { signal, onProgress, kind, format });
+  const timedVideo = kind === "video" && payload.fps !== OUTPUT_FPS;
+  const result = await uploadVideo(state.session, frames, { signal, onProgress, kind, format, timedVideo });
   state.info = await probePlayer(state.session, { signal }).catch(() => state.info);
   showDevice();
   progress(1, kind === "image" ? "上传成功，图片已显示" : "上传成功，开发板已开始循环播放");
@@ -859,18 +865,23 @@ $("cancelButton").addEventListener("click", () => {
 });
 $("downloadButton").addEventListener("click", () => {
   if (!state.prepared) return;
-  const { frames, kind, format } = state.prepared;
+  const { frames, kind, format, fps } = state.prepared;
   if (format !== outputFormat()) return;
   const still = kind === "image";
   const link = document.createElement("a");
   const type = { rgb565: "application/octet-stream", jpeg: "image/jpeg", mjpeg: "video/x-motion-jpeg" };
-  link.href = URL.createObjectURL(new Blob(frames, { type: type[format] }));
+  const fileFrames = !still && fps !== OUTPUT_FPS ? frames.slice(1) : frames;
+  link.href = URL.createObjectURL(new Blob(fileFrames, { type: type[format] }));
   link.download = format === "rgb565" ? "touchlcd4_480.rgb565" :
-    still ? "hologram_480_rotated.jpg" : "hologram_480_15fps_rotated.mjpeg";
+    still ? "hologram_480_rotated.jpg" : `hologram_480_${fps}fps_rotated.mjpeg`;
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 });
 $("imageFormat").addEventListener("change", () => {
+  invalidateMedia();
+  refreshControls();
+});
+$("videoFps").addEventListener("change", () => {
   invalidateMedia();
   refreshControls();
 });

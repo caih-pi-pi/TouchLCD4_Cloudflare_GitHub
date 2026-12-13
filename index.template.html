@@ -132,6 +132,14 @@
               </div>
               <button id="cloudCheck" class="button" type="button">查询设备</button>
             </div>
+            <label class="field cloud-download-display" for="downloadDisplay">设备下载时的画面
+              <select id="downloadDisplay" aria-describedby="downloadDisplayHint">
+                <option value="black">关闭背光（优先防闪）</option>
+                <option value="progress">角落进度条</option>
+                <option value="speed">角落下载速度</option>
+              </select>
+              <small id="downloadDisplayHint" class="muted">角落模式在保存素材时也会短暂关闭背光。</small>
+            </label>
             <details id="cloudSetup" class="port-options">
               <summary>USB 首次配网</summary>
               <form id="cloudSetupForm" class="port-fields" autocomplete="off">
@@ -167,6 +175,18 @@
             </label>
             <label class="field" for="durationInput">时长（秒）
               <input id="durationInput" type="number" value="30" min="0.01" step="0.01" inputmode="decimal">
+            </label>
+            <label class="field" for="videoFps">播放帧率
+              <select id="videoFps">
+                <option value="5">5 fps</option>
+                <option value="8">8 fps</option>
+                <option value="10">10 fps</option>
+                <option value="12">12 fps</option>
+                <option value="15" selected>15 fps</option>
+                <option value="18">18 fps</option>
+                <option value="20">20 fps</option>
+                <option value="24">24 fps</option>
+              </select>
             </label>
           </div>
           <label class="field" id="imageFormatField" for="imageFormat" hidden>图片格式

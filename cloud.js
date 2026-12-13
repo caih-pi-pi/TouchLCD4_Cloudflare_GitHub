@@ -94,16 +94,17 @@ export async function getCloudStatus(id, key, signal) {
   return value;
 }
 
-export async function uploadCloudMedia(id, key, { kind, frames, total }, signal) {
+export async function uploadCloudMedia(id, key, { kind, frames, total, downloadDisplay }, signal) {
   if (!["image", "video"].includes(kind) || !frames.length || !total) throw new Error("请先转换要发布的素材。");
   let checksum = 0;
   for (const frame of frames) checksum = crc32(frame, checksum);
   const checksumHex = checksum.toString(16).padStart(8, "0");
   const body = new Blob(frames, { type: "application/octet-stream" });
   if (body.size !== total) throw new Error("素材长度校验失败，请重新转换。");
+  const headers = { "Content-Type": "application/octet-stream", "X-Media-Kind": kind, "X-Media-CRC32": checksumHex };
+  if (downloadDisplay) headers["X-Download-Display"] = downloadDisplay;
   const value = await requestCloud(id, key, "media", {
-    body, signal, status: 202,
-    headers: { "Content-Type": "application/octet-stream", "X-Media-Kind": kind, "X-Media-CRC32": checksumHex },
+    body, signal, status: 202, headers,
   });
   if (!validJob(value?.jobId) || !jobStatuses.has(value.status)) throw new Error("云端未返回有效的发布任务。");
   return value;

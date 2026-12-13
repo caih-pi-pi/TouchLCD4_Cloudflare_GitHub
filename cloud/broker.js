@@ -5,12 +5,22 @@ const DEVICE_TOKEN = /^[0-9a-f]{64}$/;
 const JOB_ID = /^[0-9a-f]{32}$/;
 const CHECKSUM = /^[0-9a-f]{8}$/;
 const STATUS_MESSAGE = /^([0-9a-f]{32}) (downloading|playing|error)(?: ([a-z][a-z0-9]*(?:_[a-z0-9]+)*))?$/;
-const RGB565_DEFLATE_CAPABILITY = 'CAPS image_rgb565_deflate';
+const DEVICE_CAPABILITIES = new Map([
+  ['CAPS image_rgb565_deflate', 'imageRgb565Deflate'],
+  ['CAPS video_fps_header', 'videoFpsHeader'],
+  ['CAPS download_display', 'downloadDisplay'],
+]);
+export const DOWNLOAD_DISPLAY_CODES = new Map([
+  ['black', 'B'],
+  ['progress', 'P'],
+  ['speed', 'S'],
+]);
 const MAX_REASON_LENGTH = 40;
 const MAX_PACKET = 512;
 const MAX_FRAME = 4096;
 const MAX_PENDING_CONNECTIONS = 64;
 const CONNECT_TIMEOUT_MS = 8000;
+const DOWNLOAD_DISPLAY_CAPABILITY_WAIT_MS = 1000;
 const utf8 = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
@@ -118,9 +128,12 @@ function publishCommand(socket, id, command) {
   sendPacket(socket, 0x30, body);
 }
 
-function publishJob(socket, id, job) {
+function publishJob(socket, state, job) {
   const kind = job.kind === 'image' ? 'I' : 'V';
-  publishCommand(socket, id, `PLAY ${job.jobId} ${job.size} ${job.crc32} ${kind}`);
+  const display = state.downloadDisplay && DOWNLOAD_DISPLAY_CODES.get(job.downloadDisplay);
+  const fields = [job.jobId, job.size, job.crc32, kind];
+  if (display) fields.push(display);
+  publishCommand(socket, state.id, `PLAY ${fields.join(' ')}`);
 }
 
 function isPendingJob(job) {
@@ -144,9 +157,12 @@ export class DeviceBroker extends DurableObject {
     const current = await this.ctx.storage.get(key);
     if (path === '/status') {
       const socket = this.subscriber(id);
+      const state = socket?.deserializeAttachment();
       const result = {
         online: Boolean(socket),
-        imageRgb565Deflate: socket?.deserializeAttachment()?.imageRgb565Deflate === true,
+        imageRgb565Deflate: state?.imageRgb565Deflate === true,
+        videoFpsHeader: state?.videoFpsHeader === true,
+        downloadDisplay: state?.downloadDisplay === true,
         jobId: current?.jobId ?? null,
         status: current?.status ?? 'idle',
       };
@@ -160,7 +176,8 @@ export class DeviceBroker extends DurableObject {
     const job = await request.json().catch(() => null);
     if (job?.id !== id || !isHex(job.jobId, JOB_ID, 32) || !isHex(job.crc32, CHECKSUM, 8) ||
         !Number.isSafeInteger(job.size) || job.size < 1 || job.size > 0xffffffff ||
-        (job.kind !== 'image' && job.kind !== 'video')) {
+        (job.kind !== 'image' && job.kind !== 'video') ||
+        (job.downloadDisplay !== undefined && !DOWNLOAD_DISPLAY_CODES.has(job.downloadDisplay))) {
       return new Response(null, { status: 400 });
     }
 
@@ -168,16 +185,18 @@ export class DeviceBroker extends DurableObject {
       const current = await this.ctx.storage.get(key);
       const jobId = job.jobId;
       if (current?.jobId === jobId) {
-        if (current.size !== job.size || current.crc32 !== job.crc32 || current.kind !== job.kind) {
+        if (current.size !== job.size || current.crc32 !== job.crc32 || current.kind !== job.kind ||
+            current.downloadDisplay !== job.downloadDisplay) {
           return new Response(null, { status: 409 });
         }
-        if (isPendingJob(current)) this.deliver(id, current);
+        if (isPendingJob(current)) await this.deliver(id, current);
         return Response.json({ jobId, status: current.status, previousJobId: null });
       }
 
       const queued = { jobId, size: job.size, crc32: job.crc32, kind: job.kind, status: 'queued' };
+      if (job.downloadDisplay !== undefined) queued.downloadDisplay = job.downloadDisplay;
       await this.ctx.storage.put(key, queued);
-      this.deliver(id, queued);
+      await this.deliver(id, queued);
       return Response.json({ jobId, status: queued.status, previousJobId: current?.jobId ?? null });
     });
   }
@@ -215,16 +234,27 @@ export class DeviceBroker extends DurableObject {
   }
 
   async alarm() {
-    const now = Date.now();
-    let next = Infinity;
-    for (const socket of this.ctx.getWebSockets()) {
-      if (socket.readyState !== WebSocket.OPEN) continue;
-      const deadline = socket.deserializeAttachment()?.deadline;
-      if (!deadline) continue;
-      if (deadline <= now) closeSocket(socket, 1008, 'MQTT timeout');
-      else next = Math.min(next, deadline);
-    }
-    if (next < Infinity) await this.ctx.storage.setAlarm(next);
+    await this.ctx.blockConcurrencyWhile(async () => {
+      const now = Date.now();
+      let next = Infinity;
+      for (const socket of this.ctx.getWebSockets()) {
+        if (socket.readyState !== WebSocket.OPEN) continue;
+        const state = socket.deserializeAttachment();
+        if (state.deadline && state.deadline <= now) {
+          closeSocket(socket, 1008, 'MQTT timeout');
+          continue;
+        }
+        if (state.deadline) next = Math.min(next, state.deadline);
+        if (!state.waitingForDownloadDisplay) continue;
+        if (state.downloadDisplayDeadline > now) {
+          next = Math.min(next, state.downloadDisplayDeadline);
+          continue;
+        }
+        await this.deliverWaitingJob(socket, state);
+        if (socket.readyState === WebSocket.OPEN) socket.serializeAttachment(state);
+      }
+      if (next < Infinity) await this.ctx.storage.setAlarm(next);
+    });
   }
 
   subscriber(id) {
@@ -235,14 +265,34 @@ export class DeviceBroker extends DurableObject {
     });
   }
 
-  deliver(id, job) {
+  async deliver(id, job) {
     const socket = this.subscriber(id);
     if (!socket) return;
+    const state = socket.deserializeAttachment();
+    await this.sendJob(socket, state, job);
+    if (socket.readyState === WebSocket.OPEN) socket.serializeAttachment(state);
+  }
+
+  async sendJob(socket, state, job) {
+    // A new session must advertise its capabilities before a mode can be sent.
+    // Existing players get the original five-token command after a short grace period.
+    if (job.downloadDisplay && !state.downloadDisplay && state.downloadDisplayDeadline > Date.now()) {
+      state.waitingForDownloadDisplay = true;
+      await this.scheduleAlarm(state.downloadDisplayDeadline);
+      return;
+    }
+    state.waitingForDownloadDisplay = false;
     try {
-      publishJob(socket, id, job);
+      publishJob(socket, state, job);
     } catch {
       closeSocket(socket, 1011, 'MQTT send failed');
     }
+  }
+
+  async deliverWaitingJob(socket, state) {
+    const job = await this.ctx.storage.get(`job:${state.id}`);
+    state.waitingForDownloadDisplay = false;
+    if (isPendingJob(job)) await this.sendJob(socket, state, job);
   }
 
   async webSocketMessage(socket, message) {
@@ -400,12 +450,13 @@ export class DeviceBroker extends DurableObject {
     sendPacket(socket, 0x90, codes);
     if (!accepted) return;
 
+    if (!state.subscribed) state.downloadDisplayDeadline = Date.now() + DOWNLOAD_DISPLAY_CAPABILITY_WAIT_MS;
     state.subscribed = true;
     publishCommand(socket, state.id, 'CAPS error_reason');
     publishCommand(socket, state.id, 'CAPS serial_tls');
-    publishCommand(socket, state.id, RGB565_DEFLATE_CAPABILITY);
+    for (const capability of DEVICE_CAPABILITIES.keys()) publishCommand(socket, state.id, capability);
     const job = await this.ctx.storage.get(`job:${state.id}`);
-    if (isPendingJob(job)) publishJob(socket, state.id, job);
+    if (isPendingJob(job)) await this.sendJob(socket, state, job);
   }
 
   async publishStatus(socket, state, type, body) {
@@ -418,9 +469,13 @@ export class DeviceBroker extends DurableObject {
     if (requiresAck && !packetId) throw new PacketError('Invalid MQTT publish packet identifier');
 
     const message = readText(body.subarray(reader.offset));
-    if (message === RGB565_DEFLATE_CAPABILITY) {
+    const capability = DEVICE_CAPABILITIES.get(message);
+    if (capability) {
       if (requiresAck || !state.subscribed) throw new PacketError('Invalid MQTT capability announcement');
-      state.imageRgb565Deflate = true;
+      state[capability] = true;
+      if (capability === 'downloadDisplay' && state.waitingForDownloadDisplay) {
+        await this.deliverWaitingJob(socket, state);
+      }
     } else {
       await this.storeStatus(state.id, message);
     }
