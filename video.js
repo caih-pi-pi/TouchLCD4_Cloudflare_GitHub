@@ -120,9 +120,25 @@ export function aviFrameAt(source, time) {
   return source.frames[index];
 }
 
+export function encodeRgb565(rgba) {
+  const pixelCount = OUTPUT_SIZE * OUTPUT_SIZE;
+  if (rgba.length !== pixelCount * 4) throw new Error("RGB565 图片必须是 480×480。");
+  const header = new TextEncoder().encode("TLCD5651");
+  const frame = new Uint8Array(header.length + pixelCount * 2);
+  frame.set(header);
+  const data = new DataView(frame.buffer, header.length);
+  // The panel is mounted upside down. Reverse pixel order for an exact 180° rotation.
+  for (let index = 0; index < pixelCount; index++) {
+    const offset = (pixelCount - 1 - index) * 4;
+    const value = ((rgba[offset] & 0xf8) << 8) | ((rgba[offset + 1] & 0xfc) << 3) | (rgba[offset + 2] >> 3);
+    data.setUint16(index * 2, value, true);
+  }
+  return frame;
+}
+
 export async function prepareVideo(source, video, {
   start, duration, quality, crop = centeredCrop(source), budget = DEFAULT_VIDEO_BUDGET,
-  signal, onProgress = () => {},
+  imageFormat = "jpeg", signal, onProgress = () => {},
 }) {
   const still = source.kind === "image";
   const availableDuration = source.duration;
@@ -136,6 +152,15 @@ export async function prepareVideo(source, video, {
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = OUTPUT_SIZE;
   const context = canvas.getContext("2d", { alpha: false });
+  abortIfRequested(signal);
+  if (still && imageFormat === "rgb565") {
+    context.imageSmoothingEnabled = false;
+    drawCrop(context, source.image, crop);
+    const frame = encodeRgb565(context.getImageData(0, 0, OUTPUT_SIZE, OUTPUT_SIZE).data);
+    if (frame.length > budget) throw new Error("可用空间不足以存放 RGB565 图片。");
+    onProgress(1, frame.length, 1, 1);
+    return { kind: "image", format: "rgb565", frames: [frame], total: frame.length, frameCount: 1, duration: 0 };
+  }
   context.translate(OUTPUT_SIZE, OUTPUT_SIZE);
   context.rotate(Math.PI);
   const frames = [];
@@ -173,6 +198,6 @@ export async function prepareVideo(source, video, {
     frames.push(bytes);
     onProgress((index + 1) / frameCount, total, index + 1, frameCount);
   }
-  return { kind: still ? "image" : "video", frames, total, frameCount,
+  return { kind: still ? "image" : "video", format: still ? "jpeg" : "mjpeg", frames, total, frameCount,
     duration: still ? 0 : frameCount / OUTPUT_FPS, start, quality };
 }

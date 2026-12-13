@@ -188,7 +188,7 @@ progress { display: block; width: 100%; height: 5px; accent-color: var(--accent)
 #cancelButton { margin-left: auto; }
 .connection-modes {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 4px;
   margin-top: 10px;
   padding: 4px;
@@ -206,7 +206,7 @@ progress { display: block; width: 100%; height: 5px; accent-color: var(--accent)
   background: var(--paper);
   color: var(--accent);
 }
-.wifi-guide { margin-top: 9px; }
+.cloud-guide { margin-top: 9px; }
 .cloud-context { margin: 10px 0 0; }
 #cloudDeviceId { font-family: var(--mono); }
 #cloudJob, #cloudSetupHint { overflow-wrap: anywhere; }

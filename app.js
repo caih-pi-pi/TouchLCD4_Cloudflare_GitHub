@@ -1,31 +1,29 @@
-import { ESPLoader, Transport } from "esptool-js";
-import SparkMD5 from "spark-md5";
 import { SerialSession, probePlayer, uploadVideo, delay, abortIfRequested } from "./serial.js";
-import { BleSession } from "./ble.js";
-import { probeLan, uploadLan } from "./lan.js";
+import { flashFirmware, loadFirmware } from "./flash.js";
 import {
-  cloudAvailable, encodeWifi, getCloudStatus, getSerialCloudDevice, provisionCloudDevice,
+  cloudAvailable, cloudFailureMessage, encodeWifi, getCloudStatus, getSerialCloudDevice, provisionCloudDevice,
   uploadCloudMedia, validCloudDevice, validOperatorKey,
 } from "./cloud.js";
 import { prepareVideo, DEFAULT_VIDEO_BUDGET } from "./video.js";
 import { createCropEditor } from "./crop.js";
+import { scanWifiNetworks } from "./wifi-scan.js";
 import { PORT_FILTERS, candidatePorts, portKey, portLabel } from "./ports.js";
 
 const $ = (id) => document.getElementById(id);
 const firmware = __EMBEDDED_FIRMWARE__;
 const supported = Boolean(window.isSecureContext && navigator.serial);
-const supportsBle = Boolean(window.isSecureContext && navigator.bluetooth?.requestDevice);
 const state = {
   ports: [], port: null, session: null, info: null, source: null,
   prepared: null, busy: "", controller: null,
   selectedPort: null, portResults: new Map(), autoSuppressed: false,
-  mode: "ble", ble: null, bleInfo: null, lanPeer: null, lanInfo: null,
+  mode: cloudAvailable() ? "cloud" : "usb",
 };
 let discovery;
 let autoTimer;
 let autoPending = false;
 let portScanVersion = 0;
 let cloudMonitor;
+const cloudCredentialStorage = "touchlcd4.cloudCredentials";
 function savedPreference(key, fallback = "") {
   try { return localStorage.getItem(key) ?? fallback; } catch { return fallback; }
 }
@@ -34,7 +32,78 @@ function savePreference(key, value) {
 }
 let rememberedPort = savedPreference("touchlcd4.verifiedUsb");
 const logLines = [];
-const cropEditor = createCropEditor($, { onChange: invalidateMedia, onError: showError });
+const cropEditor = createCropEditor($, {
+  onChange: invalidateMedia, onError: showError, useNearestNeighbor: () => outputFormat() === "rgb565",
+});
+const wifiPicker = createWifiPicker();
+
+function createWifiPicker() {
+  const button = $("cloudWifiScan");
+  const status = $("cloudWifiScanStatus");
+  const nearby = $("cloudWifiNearby");
+  const select = $("cloudWifiResults");
+  const ssid = $("cloudWifiSsid");
+  const password = $("cloudWifiKey");
+  let currentSsid = ssid.value;
+  let scannedSsid;
+  let networks = [];
+
+  function changeNetwork(nextScannedSsid) {
+    if (ssid.value !== currentSsid || (scannedSsid && nextScannedSsid && scannedSsid !== nextScannedSsid)) {
+      password.value = "";
+    }
+    currentSsid = ssid.value;
+    scannedSsid = nextScannedSsid;
+  }
+
+  function setResults(results) {
+    networks = results;
+    select.replaceChildren(new Option("选择扫描结果…", ""));
+    for (const [index, { name, rssi, secured }] of networks.entries()) {
+      const label = `${name} · ${secured ? "加密" : "开放"} · ${rssi} dBm`;
+      select.add(new Option(label, String(index)));
+    }
+    const index = networks.findIndex(({ ssidBase64 }) => ssidBase64 === scannedSsid);
+    select.value = index < 0 ? "" : String(index);
+    nearby.hidden = networks.length === 0;
+  }
+
+  ssid.addEventListener("input", () => {
+    changeNetwork();
+    select.value = "";
+  });
+  select.addEventListener("change", () => {
+    const network = networks[select.value];
+    if (network) ssid.value = network.name;
+    changeNetwork(network?.ssidBase64);
+  });
+  return { button, status, setResults,
+    encode: () => encodeWifi(ssid.value, password.value, ssid.value === currentSsid ? scannedSsid : undefined),
+    setDisabled: (disabled) => { button.disabled = select.disabled = disabled; },
+    reset: () => { changeNetwork(); setResults([]); status.textContent = ""; },
+  };
+}
+
+async function scanNearbyWifi() {
+  if (state.busy || !isConnected()) return;
+  await runAction("cloud-usb", async (signal) => {
+    wifiPicker.setResults([]);
+    wifiPicker.status.textContent = "开发板正在扫描…";
+    try {
+      const networks = await scanWifiNetworks(state.session, signal);
+      abortIfRequested(signal);
+      wifiPicker.setResults(networks);
+      wifiPicker.status.textContent = networks.length ? `找到 ${networks.length} 个网络，可从列表选择。` :
+        "未找到可选网络。可重新扫描或手动输入 Wi-Fi 名称。";
+    } catch (error) {
+      if (signal.aborted || error.name === "AbortError") {
+        wifiPicker.reset();
+        throw error;
+      }
+      wifiPicker.status.textContent = error.message;
+    }
+  });
+}
 
 function log(text) {
   const line = String(text).trim();
@@ -73,8 +142,6 @@ function settings() {
 }
 
 function activeInfo() {
-  if (state.mode === "ble") return state.ble?.connected ? state.bleInfo : null;
-  if (state.mode === "lan") return state.lanInfo;
   return state.mode === "usb" && isConnected() ? state.info : null;
 }
 
@@ -86,6 +153,34 @@ function cloudCredentials() {
   const id = $("cloudDeviceId").value.trim();
   const key = cloudKey();
   return cloudAvailable() && validCloudDevice(id) && validOperatorKey(key) ? { id, key } : null;
+}
+
+function restoreCloudCredentials() {
+  const remember = $("cloudRemember");
+  remember.checked = false;
+  if (!cloudAvailable()) return;
+  let saved;
+  try {
+    saved = JSON.parse(savedPreference(cloudCredentialStorage, "null"));
+  } catch {
+    return;
+  }
+  if (!validCloudDevice(saved?.id) || !validOperatorKey(saved?.key)) return;
+  $("cloudDeviceId").value = saved.id;
+  $("cloudOperatorKey").value = saved.key;
+  remember.checked = true;
+}
+
+function saveCloudCredentials() {
+  const remember = $("cloudRemember");
+  const credentials = remember.checked ? cloudCredentials() : null;
+  try {
+    if (credentials) localStorage.setItem(cloudCredentialStorage, JSON.stringify(credentials));
+    else localStorage.removeItem(cloudCredentialStorage);
+  } catch {
+    remember.checked = false;
+    showError(new Error("浏览器无法访问本地存储，暂时无法记住设备。"));
+  }
 }
 
 function refreshControls() {
@@ -101,78 +196,73 @@ function refreshControls() {
   $("disconnectButton").hidden = !state.port;
   $("autoConnectInput").disabled = !supported;
   $("connectButton").textContent = state.selectedPort ? "连接所选设备" : "智能连接";
-  $("installButton").disabled = !firmware || !supported || busy || !state.port || state.mode !== "usb";
+  $("installButton").disabled = !firmware || !supported || busy || !state.port;
   $("installButton").textContent = state.info?.protocol === 2 ? "升级播放器固件" : "安装／修复播放器固件";
   $("videoInput").disabled = busy;
   $("chooseVideoButton").disabled = busy;
   cropEditor.setBusy(busy);
   for (const id of ["startInput", "durationInput", "qualityInput"]) $(id).disabled = busy;
+  const still = state.source?.kind === "image";
+  const format = outputFormat();
+  $("imageFormatField").hidden = !still || connectedLegacyImagePlayer();
+  $("imageFormat").disabled = busy;
+  $("qualityField").hidden = still && format === "rgb565";
+  $("downloadButton").textContent = still ? (format === "rgb565" ? "保存 RGB565" : "保存 JPEG") : "保存 MJPEG";
   $("prepareButton").disabled = busy || !state.source;
   $("uploadButton").disabled = busy || !state.source || !canUpload;
   $("uploadButton").textContent = state.mode === "cloud" ? "发布到设备" : "上传并播放";
-  $("downloadButton").disabled = busy || !state.prepared;
+  $("downloadButton").disabled = busy || state.prepared?.format !== format;
   $("cancelButton").disabled = !["prepare", "upload"].includes(state.busy);
   $("cancelButton").hidden = $("cancelButton").disabled;
   $("connectionDot").className = `status-dot ${busy ? "busy" : connected ? "connected" : ""}`;
-  refreshWirelessControls(busy);
+  for (const button of document.querySelectorAll("[data-mode]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.mode === state.mode));
+    button.disabled = busy;
+    $(`${button.dataset.mode}Panel`).hidden = button.dataset.mode !== state.mode;
+  }
+  $("browserWarning").hidden = supported || state.mode === "cloud";
   refreshCloudControls(busy, connected);
 }
 
 function refreshCloudControls(busy, connected) {
   const available = cloudAvailable();
   $("cloudContext").hidden = available;
-  for (const id of ["cloudDeviceId", "cloudOperatorKey"]) $(id).disabled = busy || !available;
+  for (const id of ["cloudDeviceId", "cloudOperatorKey", "cloudRemember"]) $(id).disabled = busy || !available;
   for (const id of ["cloudWifiSsid", "cloudWifiKey"]) $(id).disabled = busy || !available || !supported;
   $("cloudCheck").disabled = busy || !cloudCredentials();
   $("cloudUsbConnect").disabled = busy || !available || !supported;
   $("cloudUsbConnect").textContent = connected ? "读取 USB 设备 ID" : "连接 USB 并读取设备 ID";
   $("cloudProvision").disabled = busy || !available || !connected || !validOperatorKey(cloudKey());
+  wifiPicker.setDisabled(busy || !available || !connected);
   $("usbCloudGuide").hidden = !available;
   $("usbCloudGuide").disabled = busy;
-}
-
-function refreshWirelessControls(busy) {
-  const hasBle = Boolean(state.ble?.connected);
-  for (const button of document.querySelectorAll("[data-mode]")) {
-    button.setAttribute("aria-pressed", String(button.dataset.mode === state.mode));
-    button.disabled = busy;
-    $(`${button.dataset.mode}Panel`).hidden = button.dataset.mode !== state.mode;
-  }
-  $("bleConnect").hidden = hasBle;
-  $("bleConnect").disabled = busy || !supportsBle;
-  $("bleDisconnect").hidden = !hasBle;
-  $("bleDisconnect").disabled = busy;
-  $("bleDot").classList.toggle("connected", hasBle);
-  $("lanDot").classList.toggle("connected", Boolean(state.lanInfo));
-  $("wifiGuide").hidden = !hasBle;
-  $("wifiGuide").disabled = busy;
-  $("guideConnect").hidden = hasBle;
-  $("guideConnect").disabled = busy || !supportsBle;
-  $("wifiSetup").hidden = !hasBle;
-  $("wifiRefresh").hidden = !hasBle;
-  $("wifiRefresh").disabled = busy;
-  for (const id of ["wifiSsid", "wifiPassword", "wifiJoin"]) $(id).disabled = busy;
-  $("lanVerify").hidden = !state.lanPeer;
-  $("lanVerify").disabled = busy;
-  $("lanVerify").textContent = state.lanInfo ? "重新检测" : "检测并启用";
 }
 
 function selectMode(mode) {
   if (state.busy) return;
   if (mode !== "cloud") stopCloudMonitor();
+  const previousFormat = outputFormat();
   state.mode = mode;
+  if (outputFormat() !== previousFormat) invalidateMedia();
   clearError();
   refreshControls();
   if (mode === "usb") scheduleAutoDetect(0);
 }
 
-function renderCloudStatus({ online, jobId, status } = {}) {
+function renderCloudStatus({ online, jobId, status, reason } = {}) {
   const titles = { idle: "暂无发布任务", queued: "已排队", processing: "设备处理中",
     downloading: "设备正在下载", playing: "正在播放", error: "设备处理失败" };
   const device = typeof online === "boolean" ? (online ? "设备在线" : "设备离线") : "等待查询设备";
   let job = titles[status] || "填写设备 ID 和操作密钥后查询。";
   if (status === "queued" && online === false) job = "已排队，设备上线后处理";
   if (jobId) job += ` · 任务 ${jobId}`;
+  const failure = status === "error" ? cloudFailureMessage(reason) : "";
+  const failureLine = $("cloudFailure");
+  if (failure && (failureLine.textContent !== failure || $("cloudJob").textContent !== job)) {
+    log(`${job}。${failure}`);
+  }
+  if (failureLine.textContent !== failure) failureLine.textContent = failure;
+  failureLine.hidden = !failure;
   if ($("cloudState").textContent !== device) $("cloudState").textContent = device;
   if ($("cloudJob").textContent !== job) $("cloudJob").textContent = job;
   $("cloudDot").classList.toggle("connected", online === true);
@@ -201,7 +291,7 @@ function monitorCloud({ id, key }) {
       stopCloudMonitor();
       $("cloudDot").classList.remove("connected");
       $("cloudState").textContent = "状态查询中断";
-      $("cloudJob").textContent = error.message;
+      if ($("cloudFailure").hidden) $("cloudJob").textContent = error.message;
     }
   }
   monitor.timer = setTimeout(tick, 1500);
@@ -226,6 +316,7 @@ async function checkCloud() {
 function setCloudDevice(id) {
   if ($("cloudDeviceId").value === id) return;
   $("cloudDeviceId").value = id;
+  if ($("cloudRemember").checked) saveCloudCredentials();
   stopCloudMonitor();
   renderCloudStatus();
 }
@@ -248,7 +339,7 @@ async function configureCloudUsb(event) {
   if (!validOperatorKey(key)) return;
   await runAction("cloud-usb", async (signal) => {
     try {
-      const wifi = encodeWifi($("cloudWifiSsid").value, $("cloudWifiKey").value);
+      const wifi = wifiPicker.encode();
       progress(0, "正在读取 USB 设备并写入云端设置…");
       const id = await getSerialCloudDevice(state.session, signal);
       setCloudDevice(id);
@@ -258,117 +349,6 @@ async function configureCloudUsb(event) {
       monitorCloud({ id, key });
     } finally {
       $("cloudWifiKey").value = "";
-    }
-  });
-}
-
-function setLanPeer(peer) {
-  state.lanPeer = peer?.ip && peer.token ? { ip: peer.ip, token: peer.token } : null;
-  state.lanInfo = null;
-  const online = Boolean(state.lanPeer);
-  $("lanStatus").textContent = online ? "板子已连接 Wi-Fi" :
-    state.ble?.connected ? "板子还未加入 Wi-Fi" : "等待蓝牙引导";
-  $("lanDetails").textContent = online ? `${peer.ip} · 请让手机或电脑保持在同一局域网。` :
-    state.ble?.connected ? "输入当前 Wi-Fi 的名称和密码。" : "通过蓝牙获取板子的 Wi-Fi 状态。";
-  $("wifiSetup").open = state.ble?.connected && !online;
-}
-
-function clearBle() {
-  state.ble = state.bleInfo = null;
-  $("bleStatus").textContent = "等待蓝牙连接";
-  $("bleDetails").textContent = "选择 TouchLCD4 播放器。";
-  $("wifiPassword").value = "";
-  setLanPeer(null);
-  refreshControls();
-}
-
-async function connectBluetooth() {
-  if (state.busy || !supportsBle || state.ble?.connected) return;
-  await runAction("ble-connect", async (signal) => {
-    $("bleStatus").textContent = "等待选择设备";
-    let session;
-    try {
-      session = await BleSession.connect({
-        signal,
-        onStage: (stage) => {
-          $("bleStatus").textContent = stage === "reconnecting" ? "正在重新连接" : "正在验证系统配对";
-          $("bleDetails").textContent = "若系统弹出 TouchLCD4 配对提示，请完成配对。";
-        },
-        onDisconnect: () => {
-          if (state.ble !== session) return;
-          if (["ble", "lan"].includes(state.mode)) state.controller?.abort();
-          clearBle();
-          log("蓝牙已断开");
-        },
-      });
-      state.ble = session;
-      state.bleInfo = session.initialInfo;
-      $("bleStatus").textContent = "蓝牙已连接";
-      $("bleDetails").textContent = state.bleInfo.display && state.bleInfo.storage
-        ? `${session.device.name || "TouchLCD4"} · 可上传 ${formatBytes(state.bleInfo.upload_max)}`
-        : "开发板显示或存储未就绪";
-      if (state.bleInfo.wireless === 1) {
-        try {
-          setLanPeer(await session.wifiStatus({ signal }));
-          if (state.lanPeer) $("bleDetails").textContent += " · 可启用 Wi-Fi 极速";
-        } catch (error) {
-          setLanPeer(null);
-          if (error.name !== "AbortError") log("暂未读取到开发板的 Wi-Fi 状态");
-        }
-      }
-      abortIfRequested(signal);
-      progress(0, "蓝牙设备已就绪");
-    } catch (error) {
-      clearBle();
-      await session?.close();
-      if (error.name === "NotFoundError") {
-        progress(0, "已取消蓝牙设备选择");
-        return;
-      }
-      throw error;
-    }
-  });
-}
-
-async function joinWifi(event) {
-  event.preventDefault();
-  if (state.busy || !state.ble?.connected) return;
-  const ssid = $("wifiSsid").value;
-  const password = $("wifiPassword").value;
-  await runAction("wifi", async (signal) => {
-    setLanPeer(null);
-    $("lanStatus").textContent = "正在连接 Wi-Fi";
-    progress(0, "正在通过蓝牙给开发板配网…");
-    try {
-      setLanPeer(await state.ble.joinWifi(ssid, password, { signal }));
-      if (!state.lanPeer) throw new Error("开发板未取得 Wi-Fi 地址");
-      progress(0, "配网成功，点击“检测并启用”测试局域网");
-    } catch (error) {
-      setLanPeer(null);
-      throw error;
-    } finally {
-      $("wifiPassword").value = "";
-    }
-  });
-}
-
-async function verifyLan() {
-  if (!state.lanPeer) return;
-  await runAction("lan-check", async (signal) => {
-    state.lanInfo = null;
-    $("lanStatus").textContent = "正在检测局域网";
-    progress(0, "请按浏览器提示允许访问本地网络");
-    try {
-      const info = await probeLan(state.lanPeer, signal);
-      if (!info.display || !info.storage) throw new Error("开发板显示或存储未就绪");
-      state.lanInfo = info;
-      $("lanStatus").textContent = "Wi-Fi 极速已启用";
-      $("lanDetails").textContent = `${state.lanPeer.ip} · 可上传 ${formatBytes(info.upload_max)}`;
-      progress(0, "同一局域网已验证");
-    } catch (error) {
-      $("lanStatus").textContent = "局域网暂不可达";
-      $("lanDetails").textContent = "请检查 Wi-Fi 和本地网络权限，也可切回蓝牙或串口上传。";
-      throw error;
     }
   });
 }
@@ -584,6 +564,8 @@ async function disconnectDevice({ intentional = false } = {}) {
     clearTimeout(autoTimer);
   }
   state.port = state.selectedPort = null;
+  wifiPicker.reset();
+  $("cloudWifiKey").value = "";
   await closePlayer();
   showConnection("等待连接设备", intentional ? "已断开，可点击“智能连接”恢复。" : "请通过 USB 连接开发板。");
   renderPorts();
@@ -615,7 +597,6 @@ async function runAction(kind, action) {
       }
     }
     if (state.session?.failure || state.session?.closing) await disconnectDevice();
-    if (state.ble && !state.ble.connected) clearBle();
   } finally {
     await wakeLock?.release().catch(() => {});
     state.busy = "";
@@ -625,9 +606,22 @@ async function runAction(kind, action) {
   }
 }
 
+function connectedLegacyImagePlayer() {
+  const info = state.mode === "usb" ? activeInfo() : null;
+  return Boolean(info && !info.image_rgb565);
+}
+
+function outputFormat() {
+  if (state.source?.kind !== "image") return "mjpeg";
+  return connectedLegacyImagePlayer() ? "jpeg" : $("imageFormat").value;
+}
+
 function conversionHint() {
-  return state.source?.kind === "image" ? "输出为 480×480 JPEG，上传后持续显示。" :
-    "默认取前 30 秒，转换预算最高 5 MB。";
+  switch (outputFormat()) {
+    case "rgb565": return "480×480，按屏幕原生 RGB565 发送，无 JPEG 压缩。透明区域显示为黑色。";
+    case "jpeg": return "480×480 JPEG，兼容旧版播放器。";
+    default: return "默认取前 30 秒，转换预算最高 5 MB。";
+  }
 }
 
 function invalidateMedia() {
@@ -653,8 +647,7 @@ async function selectMedia(file) {
     const still = kind === "image";
     $("videoTimeFields").hidden = still;
     $("settingsTitle").textContent = still ? "图片设置" : "播放片段";
-    $("settingsMeta").textContent = still ? "JPEG · 静态" : "15 fps · 无声";
-    $("downloadButton").textContent = still ? "保存 JPEG" : "保存 MJPEG";
+    $("settingsMeta").textContent = still ? "480×480 · 静态" : "15 fps · 无声";
     if (!still) {
       const length = Math.min(30, duration);
       $("startInput").value = "0";
@@ -671,12 +664,13 @@ async function selectMedia(file) {
 
 async function convert(signal) {
   const budget = Math.min(DEFAULT_VIDEO_BUDGET, activeInfo()?.upload_max ?? DEFAULT_VIDEO_BUDGET);
-  if (state.prepared && state.prepared.total <= budget) return state.prepared;
+  const format = outputFormat();
+  if (state.prepared?.format === format && state.prepared.total <= budget) return state.prepared;
   progress(0, "正在准备素材…");
   state.prepared = null;
   if (budget <= 0) throw new Error("设备可用空间不足");
   const prepared = await prepareVideo(state.source, cropEditor.video, {
-    ...settings(), crop: cropEditor.crop, budget, signal,
+    ...settings(), crop: cropEditor.crop, budget, imageFormat: format, signal,
     onProgress: (fraction, total, count, totalCount) => {
       progress(fraction, `转换画面 ${count} / ${totalCount}`);
       $("conversionInfo").textContent = `已转换 ${count} 帧，${formatBytes(total)} / ${formatBytes(budget)} 预算`;
@@ -684,88 +678,42 @@ async function convert(signal) {
   });
   state.prepared = prepared;
   const still = prepared.kind === "image";
-  $("conversionInfo").textContent = still ? `480×480 JPEG · ${formatBytes(prepared.total)}` :
+  $("conversionInfo").textContent = still ? `480×480 ${prepared.format.toUpperCase()} · ${formatBytes(prepared.total)}` :
     `${prepared.frameCount} 帧 · ${prepared.duration.toFixed(1)} 秒 · ${formatBytes(prepared.total)}`;
   progress(1, still ? "图片已准备好" : "视频已准备好");
   log(`转换完成，${prepared.frameCount} 帧，${formatBytes(prepared.total)}`);
   return prepared;
 }
 
-function base64Bytes(base64) {
-  const binary = atob(base64);
-  return Uint8Array.from(binary, (character) => character.charCodeAt(0));
-}
-
-async function loadFirmware(preserveMedia) {
-  const files = [];
-  for (const file of firmware.files) {
-    if (preserveMedia && file.address !== 0x10000) continue;
-    const compressed = base64Bytes(file.gzip);
-    const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream("gzip"));
-    const data = new Uint8Array(await new Response(stream).arrayBuffer());
-    const checksum = [...new Uint8Array(await crypto.subtle.digest("SHA-256", data))]
-      .map((byte) => byte.toString(16).padStart(2, "0")).join("");
-    if (checksum !== file.sha256 || data.length !== file.size) {
-      throw new Error("网页内置固件校验失败，请重新获取 HTML 文件");
-    }
-    files.push({ address: file.address, data });
-  }
-  return files;
-}
-
 async function installFirmware() {
   if (!firmware) throw new Error("请使用带播放器固件的离线版");
   if (!state.port) throw new Error("请先选择串口");
+  const port = state.port;
   const preserveMedia = state.info?.protocol === 2;
+  if (state.mode !== "usb") selectMode("usb");
   await runAction("flash", async () => {
     progress(0, "正在校验内置固件…");
-    const files = await loadFirmware(preserveMedia);
+    const bundle = await loadFirmware(firmware, preserveMedia);
     await closePlayer();
     $("deviceStatus").textContent = "正在烧录播放器";
     $("deviceDetails").textContent = "请保持 USB 连接，完成后将自动检测播放器。";
-    const transport = new Transport(state.port, false);
-    const terminal = {
-      clean() {}, writeLine: (text) => log(text), write: (text) => log(text),
-    };
-    const loader = new ESPLoader({
-      transport, baudrate: 921600, romBaudrate: 115200, terminal, debugLogging: false,
+    progress(0, "正在检测芯片，请保持 USB 连接…");
+    await flashFirmware(port, bundle, {
+      preserveMedia, log,
+      onDetected: (chip, flashSize) => {
+        log(`ROM 检测确认 ${chip}，Flash ${flashSize}`);
+        $("deviceDetails").textContent = `${chip} · ${flashSize} Flash · 正在安装微雪 V4 播放器`;
+      },
+      reportProgress: (fileIndex, written, total) => {
+        progress((fileIndex + written / total) / bundle.files.length,
+          `烧录并校验固件 ${fileIndex + 1} / ${bundle.files.length}`);
+      },
     });
-    try {
-      progress(0, "正在检测芯片，请保持 USB 连接…");
-      await loader.main();
-      const chip = loader.chip.CHIP_NAME;
-      const flashSize = await loader.detectFlashSize();
-      if (chip !== "ESP32-S3" || flashSize !== "16MB") {
-        throw new Error(`检测到 ${chip} / ${flashSize || "未知容量"}。本固件适用微雪 ESP32-S3-Touch-LCD-4 V4 / 16 MB`);
-      }
-      log(`ROM 检测确认 ${chip}，Flash ${flashSize}`);
-      $("deviceDetails").textContent = `${chip} · ${flashSize} Flash · 正在安装微雪 V4 播放器`;
-      await loader.writeFlash({
-        fileArray: files, flashMode: "keep", flashFreq: "keep", flashSize: "16MB",
-        eraseAll: false, compress: true,
-        calculateMD5Hash: (image) => SparkMD5.ArrayBuffer.hash(
-          image.buffer.slice(image.byteOffset, image.byteOffset + image.byteLength)),
-        reportProgress: (fileIndex, written, total) => {
-          progress((fileIndex + written / total) / files.length,
-            `烧录并校验固件 ${fileIndex + 1} / ${files.length}`);
-        },
-      });
-    } finally {
-      try {
-        await transport.setDTR(false);
-        await transport.setRTS(true);
-        await delay(100);
-        await transport.setRTS(false);
-      } catch {}
-      await transport.disconnect().catch(() => {});
-    }
-    await delay(1600);
-    const authorized = await navigator.serial.getPorts();
-    if (!authorized.includes(state.port)) {
-      const key = portKey(state.port);
-      const matching = authorized.filter((port) => key && key === portKey(port));
-      if (matching.length === 1) state.port = state.selectedPort = matching[0];
-    }
+
+    progress(1, "固件校验通过，正在等待设备重新连接…");
+    const reconnected = await waitForFlashedPort(port);
+    if (!reconnected) throw new Error("固件已写入并校验。请重新选择串口，确认播放器已启动。");
+    state.port = state.selectedPort = reconnected;
     await openPlayer();
     await scanPorts().catch(renderPorts);
     if (!state.info?.display || !state.info?.storage || state.info.protocol !== 2) {
@@ -776,24 +724,24 @@ async function installFirmware() {
   });
 }
 
+async function waitForFlashedPort(previousPort) {
+  const key = portKey(previousPort);
+  await delay(1600);
+  for (let attempt = 0; attempt < 12; attempt++) {
+    const authorized = (await navigator.serial.getPorts()).filter((port) => port.connected !== false);
+    if (authorized.includes(previousPort)) return previousPort;
+    const matching = authorized.filter((port) => key && key === portKey(port));
+    if (matching.length === 1) return matching[0];
+    await delay(300);
+  }
+  return null;
+}
+
 $("progress").max = 1;
 for (const button of document.querySelectorAll("[data-mode]")) {
   button.addEventListener("click", () => selectMode(button.dataset.mode));
 }
-$("bleConnect").addEventListener("click", connectBluetooth);
-$("guideConnect").addEventListener("click", connectBluetooth);
-$("bleDisconnect").addEventListener("click", () => {
-  const session = state.ble;
-  clearBle();
-  Promise.resolve(session?.close()).catch(showError);
-});
-$("wifiGuide").addEventListener("click", () => selectMode("lan"));
-$("wifiRefresh").addEventListener("click", () => runAction("wifi", async (signal) => {
-  if (!state.ble?.connected) throw new Error("请先连接蓝牙");
-  setLanPeer(await state.ble.wifiStatus({ signal }));
-}));
-$("wifiForm").addEventListener("submit", joinWifi);
-$("lanVerify").addEventListener("click", verifyLan);
+wifiPicker.button.addEventListener("click", scanNearbyWifi);
 $("cloudCheck").addEventListener("click", checkCloud);
 $("cloudUsbConnect").addEventListener("click", connectCloudUsb);
 $("cloudSetupForm").addEventListener("submit", configureCloudUsb);
@@ -804,16 +752,22 @@ $("usbCloudGuide").addEventListener("click", () => {
 for (const id of ["cloudDeviceId", "cloudOperatorKey"]) {
   $(id).addEventListener("input", () => {
     if (id === "cloudDeviceId") $(id).value = $(id).value.toLowerCase();
+    if ($("cloudRemember").checked) saveCloudCredentials();
     stopCloudMonitor();
     renderCloudStatus();
     refreshControls();
   });
 }
+$("cloudRemember").addEventListener("change", saveCloudCredentials);
+restoreCloudCredentials();
 window.addEventListener("pagehide", () => {
   stopCloudMonitor();
   $("cloudOperatorKey").value = $("cloudWifiKey").value = "";
 });
-window.addEventListener("pageshow", refreshControls);
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted) restoreCloudCredentials();
+  refreshControls();
+});
 $("autoConnectInput").checked = savedPreference("touchlcd4.autoConnect", "true") !== "false";
 $("connectButton").addEventListener("click", () => connectDevice());
 $("manualPortButton").addEventListener("click", () => connectDevice("manual"));
@@ -861,34 +815,24 @@ $("uploadButton").addEventListener("click", () => runAction("upload", async (sig
   if (state.mode === "cloud" && !cloud) throw new Error("请填写设备 ID 和操作密钥。");
   if (!cloud && !activeInfo()) throw new Error("请先连接开发板");
   const prepared = await convert(signal);
-  const kind = prepared.kind || "video";
+  const { kind } = prepared;
   if (cloud) {
     stopCloudMonitor();
     progress(0, `正在发布 ${formatBytes(prepared.total)} 素材…`);
-    const job = await uploadCloudMedia(cloud.id, cloud.key, { ...prepared, kind }, signal);
+    const job = await uploadCloudMedia(cloud.id, cloud.key, prepared, signal);
     renderCloudStatus(job);
     progress(1, "云端已接收，播放状态请见设备面板");
     monitorCloud(cloud);
     return;
   }
-  const transportName = { ble: "蓝牙", lan: "Wi-Fi", usb: "USB" }[state.mode];
-  progress(0, `正在通过 ${transportName} 上传 ${formatBytes(prepared.total)}…`);
+  progress(0, `正在通过 USB 上传 ${formatBytes(prepared.total)}…`);
   const onProgress = (fraction, sent, total) =>
-    progress(fraction, `${transportName} 上传 ${formatBytes(sent)} / ${formatBytes(total)}`);
-  let result;
-  if (state.mode === "lan") {
-    result = await uploadLan(state.lanPeer, { ...prepared, kind }, signal);
-    state.lanInfo = await probeLan(state.lanPeer, signal).catch(() => state.lanInfo);
-  } else if (state.mode === "ble") {
-    result = await state.ble.upload({ ...prepared, kind }, { signal, onProgress });
-    if (state.ble) state.bleInfo = await state.ble.info({ signal }).catch(() => state.bleInfo);
-  } else {
-    result = await uploadVideo(state.session, prepared.frames, { signal, onProgress, kind });
-    state.info = await probePlayer(state.session, { signal }).catch(() => state.info);
-    showDevice();
-  }
+    progress(fraction, `USB 上传 ${formatBytes(sent)} / ${formatBytes(total)}`);
+  const result = await uploadVideo(state.session, prepared.frames, { signal, onProgress, kind, format: prepared.format });
+  state.info = await probePlayer(state.session, { signal }).catch(() => state.info);
+  showDevice();
   progress(1, kind === "image" ? "上传成功，图片已显示" : "上传成功，开发板已开始循环播放");
-  log(`${transportName} 上传完成，CRC32 ${result.checksum}`);
+  log(`USB 上传完成，CRC32 ${result.checksum}`);
 }));
 $("cancelButton").addEventListener("click", () => {
   state.controller?.abort();
@@ -898,13 +842,20 @@ $("cancelButton").addEventListener("click", () => {
 });
 $("downloadButton").addEventListener("click", () => {
   if (!state.prepared) return;
-  const { frames, kind } = state.prepared;
+  const { frames, kind, format } = state.prepared;
+  if (format !== outputFormat()) return;
   const still = kind === "image";
   const link = document.createElement("a");
-  link.href = URL.createObjectURL(new Blob(frames, { type: still ? "image/jpeg" : "video/x-motion-jpeg" }));
-  link.download = still ? "hologram_480_rotated.jpg" : "hologram_480_15fps_rotated.mjpeg";
+  const type = { rgb565: "application/octet-stream", jpeg: "image/jpeg", mjpeg: "video/x-motion-jpeg" };
+  link.href = URL.createObjectURL(new Blob(frames, { type: type[format] }));
+  link.download = format === "rgb565" ? "touchlcd4_480.rgb565" :
+    still ? "hologram_480_rotated.jpg" : "hologram_480_15fps_rotated.mjpeg";
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+});
+$("imageFormat").addEventListener("change", () => {
+  invalidateMedia();
+  refreshControls();
 });
 for (const id of ["startInput", "durationInput", "qualityInput"]) {
   $(id).addEventListener("input", () => {
@@ -927,15 +878,6 @@ dropArea.addEventListener("drop", (event) => {
   dropArea.classList.remove("dragover");
   selectMedia(event.dataTransfer.files[0]);
 });
-if (!supportsBle) {
-  $("bleDetails").textContent = "请使用支持 Web Bluetooth 的 Chrome / Edge，或切换 USB 串口。";
-  $("lanDetails").textContent = "极速配网需要浏览器支持 Web Bluetooth。";
-}
-if (!supported && !supportsBle) {
-  $("browserWarning").hidden = false;
-  $("browserWarning").textContent = cloudAvailable() ? "本浏览器未提供蓝牙和 USB 接口。已配网设备可使用云端发布。" :
-    "请用支持 Web Bluetooth 或 Web Serial 的 Chrome / Edge 打开。无线网页版需要 HTTPS。";
-}
 if (supported) {
   const updatePorts = async (event) => {
     if (state.busy === "flash") return;

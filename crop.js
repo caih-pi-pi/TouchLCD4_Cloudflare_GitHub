@@ -3,7 +3,7 @@ import { aviFrameAt, centeredCrop, drawCrop, fitCrop, loadAvi, waitEvent } from 
 const IMAGE_EXTENSION = /\.(apng|avif|bmp|gif|jpe?g|png|webp|heic|heif)$/i;
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
-export function createCropEditor($, { onChange, onError }) {
+export function createCropEditor($, { onChange, onError, useNearestNeighbor = () => false }) {
   const panel = $("cropEditor");
   const drop = $("emptyPreview").parentElement;
   const surface = $("cropSurface");
@@ -52,6 +52,9 @@ export function createCropEditor($, { onChange, onError }) {
     if (!source || busy) return;
     const drawable = source.kind === "video" ? video : image;
     if (drawable === video ? video.readyState < 2 : !image.complete || !image.naturalWidth) return;
+    const nearest = useNearestNeighbor();
+    output.imageSmoothingEnabled = !nearest;
+    output.canvas.style.imageRendering = nearest ? "pixelated" : "";
     drawCrop(output, drawable, crop);
   }
 

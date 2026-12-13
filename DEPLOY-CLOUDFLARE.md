@@ -18,7 +18,7 @@ R2 Standard 每月免费额度为 10 GB-month、100 万次 A 类操作和 1,000 
 
 | 配置项 | 值 |
 | --- | --- |
-| Worker 名称 | `touchlcd4-web-flasher`，如自定义则同步改 `wrangler.jsonc` 的 `name` |
+| Worker 名称 | `touchlcd4-cloudflare-github`，以 `wrangler.jsonc` 的 `name` 为准 |
 | 生产分支 | `main`，或实际存放源码的主分支 |
 | Root directory | 源码在仓库根目录时留空，若保留外层目录则填 `TouchLCD4_WebFlasher` |
 | Build command | `npm run build:cloud` |
@@ -58,12 +58,12 @@ node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 
 1. 电脑保持连在当前 Wi-Fi，开发板插 USB。在桌面的 Chrome 或 Edge 打开 Worker 地址，允许网页访问开发板串口。
 2. 旧固件先切到 **USB 串口**，点击 **智能连接**。展开 **固件与日志**，对已识别的协议 2 播放器选择升级，会保留原来的素材。首装或修复会初始化素材区。确认板卡为微雪 ESP32-S3-Touch-LCD-4 V4（16 MB Flash）。
-3. 打开 **云端**，填写 `OPERATOR_KEY`。展开 **USB 首次配网**，点击 **连接 USB 并读取设备 ID**，填入电脑当前 Wi-Fi 的名称和密码，再点 **写入云端设置**。ESP32-S3 使用 **2.4 GHz** Wi-Fi，可以和电脑共用双频路由器。Wi-Fi 密码只经 USB 写入设备。
+3. 打开 **云端 MQTT**，填写 `OPERATOR_KEY`。展开 **USB 首次配网**，点击 **连接 USB 并读取设备 ID**，扫描并选中附近的 Wi-Fi，或手动填写名称。填写 Wi-Fi 密码后点击 **写入云端设置**。ESP32-S3 使用 **2.4 GHz** Wi-Fi，可以和电脑共用双频路由器。Wi-Fi 密码只经 USB 写入设备。
 4. 写入云端设置后设备会自动重启。等页面显示设备在线，再选择图片或视频，按预览裁剪到 **480 × 480**，点击 **发布到设备**。显示 **正在播放** 后，可以拔掉电脑数据线，改用独立供电。也可换到手机移动网络验证远程上传。
 
 固件升级使用 USB，云端换片由 MQTT 发指令，ESP32 从同一个 Worker 的 HTTPS 地址取回素材。单个素材转换预算为 **5 MiB**。设备离线时只排队最新一次上传，上线后开始下载。下载完成并通过 CRC32 校验后才更换本机素材。
 
-云端模式暂停蓝牙，为同时使用的 MQTT 和 HTTPS 加密连接留出内存。USB 仍可传素材。如需切回蓝牙，在 USB 串口监视器用 `115200` 波特率发送 `CLOUD_DISABLE` 并以换行结束。设备会清除云端配置并重启，已保存的 Wi-Fi 和素材会保留。
+USB 也可传输素材。如需清除设备的云端配置，可在 USB 串口监视器用 `115200` 波特率发送 `CLOUD_DISABLE` 并以换行结束。设备重启后可从网页重新配网。
 
 ## 排查
 

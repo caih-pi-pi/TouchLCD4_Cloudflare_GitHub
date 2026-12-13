@@ -4,6 +4,32 @@ const deviceId = /^[0-9a-f]{12}$/;
 const hexKey = /^[0-9a-f]{64}$/;
 const jobStatuses = new Set(["queued", "processing", "downloading", "playing", "error"]);
 const encoder = new TextEncoder();
+const failureMessages = {
+  connect: "开发板连不上素材服务器。请检查开发板的 Wi-Fi 后重新发布。",
+  response: "素材服务器拒绝了下载，或返回的文件长度不符。请重新发布素材。",
+  incomplete: "素材下载中断。请检查开发板的 Wi-Fi 后重新发布。",
+  memory: "开发板内存不足，无法开始下载。请重启开发板后重试。",
+  storage_unavailable: "开发板的素材存储未就绪。请通过 USB 查看设备日志。",
+  upload_busy: "开发板正在接收另一份素材。请等当前传输结束后再发布。",
+  upload_too_large: "素材超过开发板容量或格式限制。RGB565 图片需要升级固件，也可选择兼容 JPEG。",
+  upload_open: "开发板无法打开素材文件。请通过 USB 查看设备日志。",
+  upload_write: "开发板写入 Flash 失败。请通过 USB 查看设备日志。",
+  upload_crc: "下载的素材未通过完整性校验。请重新发布。",
+  upload_jpeg: "开发板无法解码素材的首帧。请重新转换为 480×480 JPEG 或 MJPEG 后发布。",
+  upload_rgb565: "开发板收到的 RGB565 图片格式不完整。请重新转换并发布。",
+  upload_backup: "开发板无法备份旧素材。请通过 USB 查看设备日志。",
+  upload_commit: "开发板无法替换素材文件。请通过 USB 查看设备日志。",
+  upload_display: "素材未能显示到屏幕上。请通过 USB 查看设备日志。",
+  upload_playback_timeout: "播放器切换素材超时。请重新发布。",
+  no_upload: "设备上的素材接收任务已结束。请重新发布。",
+};
+
+export function cloudFailureMessage(reason) {
+  if (typeof reason === "string" && Object.hasOwn(failureMessages, reason)) {
+    return failureMessages[reason];
+  }
+  return "设备未提供具体原因。可通过 USB 查看设备日志。";
+}
 
 export function cloudAvailable() {
   return globalThis.location?.protocol === "https:";
@@ -96,10 +122,10 @@ function base64(bytes) {
   return btoa(String.fromCharCode(...bytes));
 }
 
-export function encodeWifi(name, password) {
-  const ssid = encoder.encode(name);
+export function encodeWifi(name, password, scannedSsid) {
+  const ssid = scannedSsid ? Uint8Array.from(atob(scannedSsid), (char) => char.charCodeAt(0)) : encoder.encode(name);
   const key = encoder.encode(password);
-  if (ssid.length < 1 || ssid.length > 32 || name.includes("\0")) throw new Error("Wi‑Fi 名称须为 1 至 32 个 UTF‑8 字节。");
+  if (ssid.length < 1 || ssid.length > 32 || ssid.includes(0)) throw new Error("Wi‑Fi 名称须为 1 至 32 字节。");
   if (password.includes("\0") ||
       (key.length !== 0 && !(key.length >= 8 && key.length <= 63) && !/^[a-f0-9]{64}$/i.test(password))) {
     throw new Error("Wi‑Fi 密码须为 8 至 63 个 UTF‑8 字节或 64 位十六进制。开放网络请留空。");

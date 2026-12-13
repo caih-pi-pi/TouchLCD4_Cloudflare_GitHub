@@ -1,27 +1,23 @@
 # TouchLCD4 素材播放器
 
-用 Cloudflare MQTT、蓝牙、同一局域网或 USB 给微雪 **ESP32-S3-Touch-LCD-4 V4** 换图片和视频。页面在浏览器里裁剪和转换素材，开发板收到完整素材并校验后显示图片或循环播放视频。
-
-![TouchLCD4 网页烧录器界面](./assets/preview.png)
+用 Cloudflare MQTT 给微雪 **ESP32-S3-Touch-LCD-4 V4** 换图片和视频。USB 串口用于烧录固件、首次配网和本地测试。页面在浏览器里裁剪和转换素材，开发板收到完整素材并校验后显示图片或循环播放视频。
 
 ## 使用
 
-1. 用支持 Web Bluetooth 的 Chrome 或 Edge 打开网页，选择 **蓝牙 → 连接蓝牙**，在浏览器或系统弹窗中选择 TouchLCD4 并完成配对。
+1. 用桌面 Chrome 或 Edge 打开已部署的 HTTPS 网页。首次使用时通过 USB 连接设备，在 **云端 MQTT → USB 首次配网** 中扫描附近的 2.4 GHz Wi-Fi，或手动输入网络名称和密码。
 2. 选择或拖入图片或视频。拖动方框并调整缩放，右侧画面预览输出的 **480 × 480** 区域。视频可另设开始时间和时长并播放预览。
-3. 点击 **上传并播放**。图片保持显示，视频以 15 fps 无声循环。默认从开头截取最多 30 秒。
+3. 设备上线后点击 **发布到设备**。图片保持显示，视频以 15 fps 无声循环。默认从开头截取最多 30 秒。
 
-支持浏览器可解码的 JPG、PNG、WebP、MP4、WebM、MOV 和 MJPEG AVI。图片以 JPEG 保存。视频以 MJPEG 保存，转换预算最多 5 MiB，同时受设备剩余空间限制。
+支持浏览器可解码的 JPG、PNG、WebP、MP4、WebM、MOV 和 MJPEG AVI。图片默认以屏幕原生 RGB565 传输，480×480 原图可逐像素显示。旧版固件可选 JPEG。视频以 MJPEG 保存，转换预算最多 5 MiB，同时受设备剩余空间限制。
 
 ### 传输方式
 
 - **云端 MQTT** 适合远程换片。先通过 USB 配网一次，再通过网页上传素材到私有 R2。MQTT 通知设备下载并回报播放状态。请按 [Cloudflare Free 部署指南](./DEPLOY-CLOUDFLARE.md) 发布网页和 MQTT 服务。
-- **蓝牙**是默认入口。蓝牙发送素材可能比 Wi-Fi 花更久，适合图片和短片。在 Windows、macOS 或 Android 上使用支持 Web Bluetooth 的 Chrome 或 Edge。iPhone Safari 没有这个网页蓝牙入口。
-- **Wi-Fi 极速**由蓝牙读取设备的 Wi-Fi 状态。板子尚未联网时，在 **让开发板加入 Wi-Fi** 中填写支持 2.4 GHz 的 Wi-Fi 名称和密码。让手机或电脑留在同一局域网，然后点击 **检测并启用**。浏览器要求本地网络权限时选择允许。访客 Wi-Fi 的设备隔离可能阻止同网通信，此时可切回蓝牙或 USB。
-- **USB 串口**适用于桌面 Chrome 或 Edge。打开对应标签，点击 **智能连接** 授权串口。多台设备匹配时，可展开 **串口设置** 指定一台。
+- **USB 串口**适用于桌面 Chrome 或 Edge。打开对应标签，点击 **智能连接** 授权串口，即可烧录和测试素材。多台设备匹配时，可展开 **串口设置** 指定一台。
 
 ### 安装或升级硬件固件
 
-蓝牙与 Wi-Fi 需要无线版固件。用随项目单独提供的内置固件 HTML 连接 USB，打开 **固件与日志**。识别到现有协议 2 播放器时，**升级播放器固件**只写应用分区，保留旧素材。全新安装或修复会重建素材分区。固件适用于使用 CH32V003 的微雪 V4 板卡（16 MB Flash）。
+用内置固件的 HTML 连接 USB，打开 **固件与日志**。识别到现有协议 2 播放器时，**升级播放器固件**校验分区表后只写应用分区，并验证写入结果。升级保留配网和素材。全新安装或修复会重建素材分区。固件适用于使用 CH32V003 的微雪 V4 板卡（16 MB Flash）。
 
 ## 本地构建
 
@@ -38,8 +34,8 @@ npm run dev
 | 文件 | 用途 |
 | --- | --- |
 | `index.template.html`、`styles.css` | 布局与样式 |
-| `app.js`、`ports.js` | 页面流程与串口选择 |
-| `ble.js`、`lan.js`、`serial.js` | 蓝牙、Wi-Fi 和 USB 传输 |
+| `app.js`、`ports.js`、`flash.js` | 页面流程、串口选择与固件烧录 |
+| `cloud.js`、`serial.js`、`wifi-scan.js` | 云端发布、USB 串口和 Wi-Fi 扫描 |
 | `crop.js`、`video.js` | 裁剪、预览和编码 |
 | `build.mjs`、`serve.mjs` | 离线 HTML 构建与本地预览 |
 
@@ -51,4 +47,4 @@ npm run dev
 
 ## 发布本地传输版
 
-若仅使用蓝牙、局域网和 USB 传素材，可用 `npm run build:web` 生成静态网页并把 `dist/` 上传到 Pages。这个产物省略内置固件。部署完整网页、USB 固件烧录和 MQTT 服务时，使用 [Cloudflare Free 部署指南](./DEPLOY-CLOUDFLARE.md)。
+仅做 USB 素材测试时，可用 `npm run build:web` 生成静态网页。需要在网页里烧录固件和通过 MQTT 换片时，请按 [Cloudflare Free 部署指南](./DEPLOY-CLOUDFLARE.md) 构建并部署。
